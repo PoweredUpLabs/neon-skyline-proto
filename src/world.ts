@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import { FT_TO_M, STARTING_PAD, WORLD_SIZE_M } from './constants';
+import {
+  createBridgePanelSkin,
+  createCanyonRockSkin,
+  createRooftopPadSkin,
+  createSkyscraperSkin,
+  type BridgePanelSkinTextures,
+  type CanyonRockSkinTextures,
+  type RooftopPadSkinTextures,
+  type SkyscraperSkinTextures,
+} from './textures';
 import type {
   AabbVolume,
   CheckpointGateVolume,
@@ -68,10 +78,12 @@ function mulberry32(seed: number): () => number {
 
 /**
  * Procedural 4 km x 4 km seamless world (Zones 1 & 2 in Task 4.1; Zones 3 & 4 added in Task 4.2).
- * - Zone 1: Neon Megalopolis (matte-dark skyscrapers 300-1,800 ft via InstancedMesh,
- *   cyan/magenta/amber neon trim, sky-bridges, >= 4 illuminated rooftop landing pads).
+ * - Zone 1: Neon Megalopolis (cyber-skinned skyscrapers 300-1,800 ft via InstancedMesh,
+ *   neon trim, sky-bridges, >= 4 illuminated concrete helipads).
  * - Zone 2: Countryside & Outskirts (rolling procedural hills, highway viaducts,
  *   low-altitude wind-shear volumes).
+ * - Zone 3: Expanded Rock Canyon (270 m gorge, 4 stone arches, 2 cathedral cave tunnels).
+ * - Zone 4: Alpine Summit Peak & Thermal Updraft Columns.
  */
 export class ProceduralWorld {
   public readonly root = new THREE.Group();
@@ -88,6 +100,11 @@ export class ProceduralWorld {
   private readonly windStreakMeshes: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; dirX: number; dirZ: number; span: number; phase: number }> = [];
   private readonly thermalMotes: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; minY: number; height: number; radius: number; phase: number; speed: number }> = [];
 
+  private readonly skyscraperSkin: SkyscraperSkinTextures | null;
+  private readonly padSkin: RooftopPadSkinTextures | null;
+  private readonly canyonSkin: CanyonRockSkinTextures | null;
+  private readonly bridgeSkin: BridgePanelSkinTextures | null;
+
   private readonly queryWindVec = new THREE.Vector3();
   private worldTime = 0;
 
@@ -99,12 +116,21 @@ export class ProceduralWorld {
   private bestLapS: number | null = null;
 
   constructor() {
+    this.skyscraperSkin = createSkyscraperSkin();
+    this.padSkin = createRooftopPadSkin();
+    this.canyonSkin = createCanyonRockSkin();
+    this.bridgeSkin = createBridgePanelSkin();
+
     this.buildAtmosphereAndTerrain();
     this.buildZone1NeonMegalopolis();
     this.buildZone2Countryside();
     this.buildZone3RockCanyon();
     this.buildZone4MountainPeak();
     this.buildCanyonRunCircuit();
+  }
+
+  private sampleCanyonCenterX(z: number): number {
+    return 1040 + Math.sin(z * 0.0024) * 165;
   }
 
   public getVolumes(): readonly WorldVolume[] {
@@ -131,10 +157,10 @@ export class ProceduralWorld {
           speedKts: 135,
         };
       case 'CANYON':
-        // Canyon Mouth approach heading straight into the winding rock gorge & cave tunnels
+        // Expanded north canyon mouth facing south down the 270 m wide gorge centerline
         return {
-          pos: { x: 740, y: 155, z: 880 },
-          headingDeg: 165,
+          pos: { x: this.sampleCanyonCenterX(960), y: 165, z: 960 },
+          headingDeg: 180,
           speedKts: 140,
         };
       case 'MOUNTAIN':
@@ -238,14 +264,14 @@ export class ProceduralWorld {
     const sz = z - 1340;
     const shoulderHeight = Math.exp(-(sx * sx + sz * sz) / (2 * 280 * 280)) * 460;
 
-    // Carve flat canyon floor channel in Zone 3 (x in [680, 1180], z in [-520, 820]) so gorge floor stays flyable
-    const canyonCenterX = 920 + Math.sin(z * 0.0035) * 140;
+    // Carve flat expanded canyon floor channel in Zone 3 (z in [-900, 1080]) so gorge & caves stay clear
+    const canyonCenterX = this.sampleCanyonCenterX(z);
     const canyonDist = Math.abs(x - canyonCenterX);
-    const inCanyonZ = smoothstep(-620, -450, z) * (1 - smoothstep(760, 960, z));
-    const canyonFloorCut = (1 - smoothstep(55, 145, canyonDist)) * inCanyonZ;
+    const inCanyonZ = smoothstep(-900, -740, z) * (1 - smoothstep(900, 1080, z));
+    const canyonFloorCut = (1 - smoothstep(125, 220, canyonDist)) * inCanyonZ;
 
     const rawHeight = (baseHills + mountainHeight + shoulderHeight) * outsideCity;
-    return rawHeight * (1 - canyonFloorCut * 0.85);
+    return rawHeight * (1 - canyonFloorCut * 0.94);
   }
 
   public inferZone(x: number, z: number): ZoneId {
@@ -634,15 +660,32 @@ export class ProceduralWorld {
       }
     }
 
-    // Batch all skyscraper shafts into 1 InstancedMesh
+    // Batch all skyscraper shafts into 1 InstancedMesh with cyber-window PBR skin
     const towerGeo = new THREE.BoxGeometry(1, 1, 1);
+    const towerSkin = this.skyscraperSkin;
+    if (towerSkin) {
+      towerSkin.map.repeat.set(2, 6);
+      towerSkin.emissiveMap.repeat.set(2, 6);
+      towerSkin.roughnessMap.repeat.set(2, 6);
+    }
     const towerMat = new THREE.MeshStandardMaterial({
-      color: 0x0d1424,
-      roughness: 0.78,
-      metalness: 0.3,
+      color: towerSkin ? 0xdbeafe : 0x0d1424,
+      map: towerSkin?.map ?? null,
+      emissive: towerSkin ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
+      emissiveMap: towerSkin?.emissiveMap ?? null,
+      emissiveIntensity: towerSkin ? 0.95 : 0,
+      roughnessMap: towerSkin?.roughnessMap ?? null,
+      roughness: towerSkin ? 0.9 : 0.78,
+      metalness: towerSkin ? 0.35 : 0.3,
     });
     const towerInst = new THREE.InstancedMesh(towerGeo, towerMat, towers.length);
     const dummy = new THREE.Object3D();
+    const towerPalette = [
+      new THREE.Color(0xdbeafe),
+      new THREE.Color(0xc7d2fe),
+      new THREE.Color(0xcfe8f7),
+      new THREE.Color(0xe0e7ff),
+    ];
 
     // Batch neon trim strips by color (cyan / magenta / amber) -> 3 InstancedMeshes
     const stripSpecs: Array<Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }>> = [
@@ -658,6 +701,7 @@ export class ProceduralWorld {
       dummy.rotation.set(0, 0, 0);
       dummy.updateMatrix();
       towerInst.setMatrixAt(i, dummy.matrix);
+      towerInst.setColorAt(i, towerPalette[i % towerPalette.length]!);
 
       const bucket = stripSpecs[t.neonColorIdx]!;
       // Two opposing vertical neon accent strips + rooftop crown band
@@ -666,6 +710,7 @@ export class ProceduralWorld {
       bucket.push({ x: t.x, y: t.h - 1.2, z: t.z, sx: t.w + 0.5, sy: 1.4, sz: t.d + 0.5 });
     }
     towerInst.instanceMatrix.needsUpdate = true;
+    if (towerInst.instanceColor) towerInst.instanceColor.needsUpdate = true;
     this.root.add(towerInst);
 
     const neonPalette = [0x22d3ee, 0xff2bd6, 0xfbbf24] as const;
@@ -696,7 +741,8 @@ export class ProceduralWorld {
     ];
 
     const bridgeBodyMat = new THREE.MeshStandardMaterial({
-      color: 0x162138,
+      color: this.bridgeSkin ? 0xdbeafe : 0x162138,
+      map: this.bridgeSkin?.map ?? null,
       roughness: 0.55,
       metalness: 0.45,
     });
@@ -750,10 +796,32 @@ export class ProceduralWorld {
 
     const group = new THREE.Group();
 
-    // Skyscraper shaft
+    // Skyscraper shaft with height-scaled cyber-window skin
+    const shaftMat = new THREE.MeshStandardMaterial({
+      color: this.skyscraperSkin ? 0xdbeafe : 0x10182a,
+      roughness: this.skyscraperSkin ? 0.88 : 0.75,
+      metalness: 0.35,
+    });
+    if (this.skyscraperSkin) {
+      const repY = Math.max(3, Math.round(towerH / 40));
+      const mapTex = this.skyscraperSkin.map.clone();
+      mapTex.repeat.set(2, repY);
+      mapTex.needsUpdate = true;
+      const emTex = this.skyscraperSkin.emissiveMap.clone();
+      emTex.repeat.set(2, repY);
+      emTex.needsUpdate = true;
+      const rghTex = this.skyscraperSkin.roughnessMap.clone();
+      rghTex.repeat.set(2, repY);
+      rghTex.needsUpdate = true;
+      shaftMat.map = mapTex;
+      shaftMat.emissive = new THREE.Color(0xffffff);
+      shaftMat.emissiveMap = emTex;
+      shaftMat.emissiveIntensity = 0.9;
+      shaftMat.roughnessMap = rghTex;
+    }
     const tower = new THREE.Mesh(
       new THREE.BoxGeometry(padW + 2, towerH, padD + 2),
-      new THREE.MeshStandardMaterial({ color: 0x10182a, roughness: 0.75, metalness: 0.35 }),
+      shaftMat,
     );
     tower.position.set(pad.center.x, towerH * 0.5, pad.center.z);
     group.add(tower);
@@ -770,10 +838,16 @@ export class ProceduralWorld {
       }
     }
 
-    // Rooftop landing deck
+    // Rooftop landing deck with procedural concrete helipad slab skin
     const deck = new THREE.Mesh(
       new THREE.BoxGeometry(padW, 0.6, padD),
-      new THREE.MeshStandardMaterial({ color: 0x1b2438, roughness: 0.6, metalness: 0.25 }),
+      new THREE.MeshStandardMaterial({
+        color: this.padSkin ? 0xe2e8f0 : 0x1b2438,
+        map: this.padSkin?.map ?? null,
+        roughnessMap: this.padSkin?.roughnessMap ?? null,
+        roughness: this.padSkin ? 0.88 : 0.6,
+        metalness: 0.22,
+      }),
     );
     deck.position.set(pad.center.x, towerH - 0.3, pad.center.z);
     group.add(deck);
@@ -849,7 +923,8 @@ export class ProceduralWorld {
   private buildZone2Countryside(): void {
     // 1. Elevated Highway Viaduct stretching from Neon Megalopolis north into Countryside hills
     const deckMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2234,
+      color: this.bridgeSkin ? 0xcbd5e1 : 0x1a2234,
+      map: this.bridgeSkin?.map ?? null,
       roughness: 0.72,
       metalness: 0.22,
     });
@@ -981,13 +1056,24 @@ export class ProceduralWorld {
   }
 
   private buildZone3RockCanyon(): void {
+    const canyonSkin = this.canyonSkin;
+    if (canyonSkin) {
+      canyonSkin.map.repeat.set(3, 3);
+      canyonSkin.bumpMap.repeat.set(3, 3);
+    }
     const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x3b2621,
+      color: canyonSkin ? 0xd9a78c : 0x3b2621,
+      map: canyonSkin?.map ?? null,
+      bumpMap: canyonSkin?.bumpMap ?? null,
+      bumpScale: canyonSkin ? 2.4 : 0,
       roughness: 0.92,
       metalness: 0.05,
     });
     const darkRockMat = new THREE.MeshStandardMaterial({
-      color: 0x261a1a,
+      color: canyonSkin ? 0x9b7061 : 0x261a1a,
+      map: canyonSkin?.map ?? null,
+      bumpMap: canyonSkin?.bumpMap ?? null,
+      bumpScale: canyonSkin ? 2.4 : 0,
       roughness: 0.95,
       metalness: 0.06,
     });
@@ -1005,22 +1091,22 @@ export class ProceduralWorld {
     });
     this.beaconMaterials.push(bioBeaconMat, indBeaconMat);
 
-    // 1. Winding canyon cliff walls flanking the gorge (z from -480 to 780)
-    const wallSegments = 14;
-    const zStart = -480;
-    const zStep = 92;
+    // 1. Expanded winding canyon cliff walls flanking a 270 m wide flyable gorge (~1.68 km long)
+    const wallSegments = 20;
+    const zStart = -760;
+    const zStep = 88;
 
     for (let i = 0; i < wallSegments; i++) {
       const cz = zStart + i * zStep;
-      const gorgeCenterX = 920 + Math.sin(cz * 0.0035) * 140;
-      const halfGorgeW = 72; // Generous 144 m wide flyable gorge channel
-      const wallW = 85;
-      const wallH = 260 + (i % 3) * 35;
+      const gorgeCenterX = this.sampleCanyonCenterX(cz);
+      const halfGorgeW = 135; // 270 m wide flyable gorge channel
+      const wallW = 95;
+      const wallH = 285 + (i % 3) * 40;
 
       for (const side of [-1, 1]) {
         const wx = gorgeCenterX + side * (halfGorgeW + wallW * 0.5);
         const cliff = new THREE.Mesh(
-          new THREE.BoxGeometry(wallW, wallH, zStep + 8),
+          new THREE.BoxGeometry(wallW, wallH, zStep + 10),
           side === 1 ? rockMat : darkRockMat,
         );
         cliff.position.set(wx, wallH * 0.5, cz);
@@ -1030,25 +1116,46 @@ export class ProceduralWorld {
           kind: 'aabb',
           id: `canyon-cliff-${i}-${side > 0 ? 'E' : 'W'}`,
           zone: 'CANYON',
-          min: { x: wx - wallW * 0.5, y: 0, z: cz - (zStep + 4) * 0.5 },
-          max: { x: wx + wallW * 0.5, y: wallH, z: cz + (zStep + 4) * 0.5 },
+          min: { x: wx - wallW * 0.5, y: 0, z: cz - (zStep + 6) * 0.5 },
+          max: { x: wx + wallW * 0.5, y: wallH, z: cz + (zStep + 6) * 0.5 },
           solid: true,
         };
         this.aabbs.push(aabb);
         this.volumes.push(aabb);
+
+        // Stepped upper rim rock terrace for dramatic canyon depth
+        const rimX = gorgeCenterX + side * (halfGorgeW + wallW + 42);
+        const rimH = wallH + 65 + ((i + 1) % 3) * 35;
+        const rimMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(88, rimH, zStep + 12),
+          side === 1 ? darkRockMat : rockMat,
+        );
+        rimMesh.position.set(rimX, rimH * 0.5, cz);
+        this.root.add(rimMesh);
+
+        const rimAabb: AabbVolume = {
+          kind: 'aabb',
+          id: `canyon-rim-${i}-${side > 0 ? 'E' : 'W'}`,
+          zone: 'CANYON',
+          min: { x: rimX - 44, y: 0, z: cz - (zStep + 8) * 0.5 },
+          max: { x: rimX + 44, y: rimH, z: cz + (zStep + 8) * 0.5 },
+          solid: true,
+        };
+        this.aabbs.push(rimAabb);
+        this.volumes.push(rimAabb);
       }
     }
 
-    // 2. Three Natural Stone Arches spanning high over the rock gorge
-    const archZs = [580, 260, -240];
+    // 2. Four Grand Natural Stone Arches spanning high over the 270 m rock gorge
+    const archZs = [700, 320, -160, -600];
     for (let i = 0; i < archZs.length; i++) {
       const az = archZs[i]!;
-      const ax = 920 + Math.sin(az * 0.0035) * 140;
-      const archY = 178 + (i % 2) * 18;
-      const spanW = 165;
-      const thickness = 22;
+      const ax = this.sampleCanyonCenterX(az);
+      const archY = 235 + (i % 2) * 24;
+      const spanW = 310;
+      const thickness = 24;
 
-      const archBeam = new THREE.Mesh(new THREE.BoxGeometry(spanW, thickness, 34), rockMat);
+      const archBeam = new THREE.Mesh(new THREE.BoxGeometry(spanW, thickness, 38), rockMat);
       archBeam.position.set(ax, archY, az);
       this.root.add(archBeam);
 
@@ -1056,26 +1163,26 @@ export class ProceduralWorld {
         kind: 'aabb',
         id: `canyon-arch-${i + 1}`,
         zone: 'CANYON',
-        min: { x: ax - spanW * 0.5, y: archY - thickness * 0.5, z: az - 17 },
-        max: { x: ax + spanW * 0.5, y: archY + thickness * 0.5, z: az + 17 },
+        min: { x: ax - spanW * 0.5, y: archY - thickness * 0.5, z: az - 19 },
+        max: { x: ax + spanW * 0.5, y: archY + thickness * 0.5, z: az + 19 },
         solid: true,
       };
       this.aabbs.push(archAabb);
       this.volumes.push(archAabb);
     }
 
-    // 3. Two Enclosed Cave Tunnels with bioluminescent & industrial guide beacons (clean flyable bore)
+    // 3. Two Cathedral-Scale Cave Tunnels centered cleanly on the canyon centerline (116 m wide x 96 m tall)
     const tunnelSpecs: Array<{ x: number; y: number; z: number; length: number }> = [
-      { x: 1050, y: 105, z: -20, length: 145 },
-      { x: 860, y: 130, z: -380, length: 135 },
+      { x: this.sampleCanyonCenterX(60), y: 115, z: 60, length: 160 },
+      { x: this.sampleCanyonCenterX(-420), y: 130, z: -420, length: 155 },
     ];
 
     for (let tIdx = 0; tIdx < tunnelSpecs.length; tIdx++) {
       const t = tunnelSpecs[tIdx]!;
-      const boreHalfW = 30; // 60 m wide flyable interior
-      const boreHalfH = 26; // 52 m tall flyable interior
-      const wallThick = 24;
-      const roofThick = 26;
+      const boreHalfW = 58; // 116 m wide flyable interior
+      const boreHalfH = 48; // 96 m tall flyable interior
+      const wallThick = 26;
+      const roofThick = 28;
 
       // Left & Right cave tunnel walls
       for (const side of [-1, 1]) {
@@ -1127,12 +1234,12 @@ export class ProceduralWorld {
         const bz = t.z - t.length * 0.45 + (b / (beaconCount - 1)) * (t.length * 0.9);
         const mat = b % 2 === 0 ? bioBeaconMat : indBeaconMat;
         for (const side of [-1, 1]) {
-          const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.6, 1.1), mat);
-          lamp.position.set(t.x + side * (boreHalfW - 0.8), t.y + 4, bz);
+          const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.1, 4.2, 1.1), mat);
+          lamp.position.set(t.x + side * (boreHalfW - 1.2), t.y + 4, bz);
           this.root.add(lamp);
         }
-        const ceilBar = new THREE.Mesh(new THREE.BoxGeometry(boreHalfW * 1.4, 0.7, 1.2), mat);
-        ceilBar.position.set(t.x, t.y + boreHalfH - 0.8, bz);
+        const ceilBar = new THREE.Mesh(new THREE.BoxGeometry(boreHalfW * 1.4, 0.8, 1.2), mat);
+        ceilBar.position.set(t.x, t.y + boreHalfH - 1.0, bz);
         this.root.add(ceilBar);
       }
     }
@@ -1260,21 +1367,26 @@ export class ProceduralWorld {
   }
 
   private buildCanyonRunCircuit(): void {
-    // 10 continuous holographic checkpoint rings threading City -> Countryside -> Rock Canyon & Caves -> Mountain Summit -> Dive to City
+    // 10 obstacle-free holographic checkpoint rings threading City -> Countryside -> Expanded Canyon & Cathedral Caves -> Mountain Summit -> City
+    const cNorthX = this.sampleCanyonCenterX(860);
+    const cMidX = this.sampleCanyonCenterX(460);
+    const cTun1X = this.sampleCanyonCenterX(60);
+    const cTun2X = this.sampleCanyonCenterX(-420);
+
     const gateSpecs: Array<{ zone: ZoneId; center: Vec3; lookAt: Vec3 }> = [
-      { zone: 'CITY', center: { x: 0, y: 175, z: 130 }, lookAt: { x: 100, y: 185, z: 360 } },
-      { zone: 'CITY', center: { x: 100, y: 185, z: 360 }, lookAt: { x: 120, y: 130, z: 720 } },
-      { zone: 'COUNTRYSIDE', center: { x: 120, y: 130, z: 720 }, lookAt: { x: 740, y: 145, z: 760 } },
-      { zone: 'CANYON', center: { x: 740, y: 145, z: 760 }, lookAt: { x: 960, y: 125, z: 380 } },
-      { zone: 'CANYON', center: { x: 960, y: 125, z: 380 }, lookAt: { x: 1050, y: 105, z: -20 } },
-      { zone: 'CANYON', center: { x: 1050, y: 105, z: -20 }, lookAt: { x: 860, y: 130, z: -380 } },
-      { zone: 'CANYON', center: { x: 860, y: 130, z: -380 }, lookAt: { x: 180, y: 340, z: 1180 } },
-      { zone: 'MOUNTAIN', center: { x: 180, y: 340, z: 1180 }, lookAt: { x: -480, y: 785, z: 1520 } },
-      { zone: 'MOUNTAIN', center: { x: -480, y: 785, z: 1520 }, lookAt: { x: -160, y: 340, z: 520 } },
-      { zone: 'CITY', center: { x: -160, y: 340, z: 520 }, lookAt: { x: 0, y: 175, z: 130 } },
+      { zone: 'CITY', center: { x: 0, y: 175, z: 130 }, lookAt: { x: 0, y: 215, z: 240 } },
+      { zone: 'CITY', center: { x: 0, y: 215, z: 240 }, lookAt: { x: 380, y: 175, z: 680 } },
+      { zone: 'COUNTRYSIDE', center: { x: 380, y: 175, z: 680 }, lookAt: { x: cNorthX, y: 160, z: 860 } },
+      { zone: 'CANYON', center: { x: cNorthX, y: 160, z: 860 }, lookAt: { x: cMidX, y: 145, z: 460 } },
+      { zone: 'CANYON', center: { x: cMidX, y: 145, z: 460 }, lookAt: { x: cTun1X, y: 115, z: 60 } },
+      { zone: 'CANYON', center: { x: cTun1X, y: 115, z: 60 }, lookAt: { x: cTun2X, y: 130, z: -420 } },
+      { zone: 'CANYON', center: { x: cTun2X, y: 130, z: -420 }, lookAt: { x: 180, y: 340, z: 1180 } },
+      { zone: 'MOUNTAIN', center: { x: 180, y: 340, z: 1180 }, lookAt: { x: -340, y: 785, z: 1360 } },
+      { zone: 'MOUNTAIN', center: { x: -340, y: 785, z: 1360 }, lookAt: { x: -180, y: 590, z: 480 } },
+      { zone: 'CITY', center: { x: -180, y: 590, z: 480 }, lookAt: { x: 0, y: 175, z: 130 } },
     ];
 
-    const ringGeo = new THREE.TorusGeometry(32, 1.35, 10, 32);
+    const ringGeo = new THREE.TorusGeometry(30, 1.35, 10, 32);
 
     for (let i = 0; i < gateSpecs.length; i++) {
       const spec = gateSpecs[i]!;
