@@ -39,22 +39,22 @@ export const BOOSTER_KITS: Readonly<Record<BoosterKitId, BoosterKitConfig>> = {
   1: {
     id: 1,
     name: 'Stock Saddle Boosters',
-    twr: 0.65,
-    maxThrustN: Math.round(BASE_MASS_KG * GRAVITY_MPS2 * 0.65),
-    cruiseKts: 210,
-    diveCapKts: 250,
+    twr: 0.92,
+    maxThrustN: Math.round(BASE_MASS_KG * GRAVITY_MPS2 * 0.92),
+    cruiseKts: 225,
+    diveCapKts: 265,
     baseStallKts: 65,
-    heatRate: 0.14,
+    heatRate: 0.065,
   },
   2: {
     id: 2,
     name: 'Overclocked High-Thrust',
-    twr: 1.25,
-    maxThrustN: Math.round(BASE_MASS_KG * GRAVITY_MPS2 * 1.25),
-    cruiseKts: 250,
-    diveCapKts: 285,
+    twr: 1.75,
+    maxThrustN: Math.round(BASE_MASS_KG * GRAVITY_MPS2 * 1.75),
+    cruiseKts: 265,
+    diveCapKts: 295,
     baseStallKts: 70,
-    heatRate: 0.32,
+    heatRate: 0.14,
   },
 };
 
@@ -81,19 +81,19 @@ export const STARTING_PAD: Readonly<RooftopPadVolume> = {
 // --- Angle & airspeed envelope limits ---
 export const DEG_TO_RAD = Math.PI / 180;
 export const RAD_TO_DEG = 180 / Math.PI;
-export const MAX_IAS_KTS = 285;
+export const MAX_IAS_KTS = 300;
 
 // --- High-altitude barometric density drop-off (1,500 ft -> 3,000 ft ceiling) ---
 export const CEILING_RHO_RATIO = 0.34; // rho(3,000 ft) / rho_0
 export const MIN_RHO_RATIO = 0.08;
 
 // --- Wing geometry & CL(alpha, wingSweep) aerodynamic lookup curve ---
-export const WING_AREA_M2 = 6.2;
-export const CL_ZERO_AOA = 0.18;
+export const WING_AREA_M2 = 12.5;
+export const CL_ZERO_AOA = 0.42;
 export const CL_LINEAR_LIMIT_DEG = 18;
-export const CL_LINEAR_MAX = 1.56; // linear ramp reaches 1.56 at 18 deg
+export const CL_LINEAR_MAX = 1.70; // linear ramp reaches 1.70 at 18 deg
 export const CL_PEAK_DEG = 19; // peaks in 18-20 deg band
-export const CL_PEAK_MAX = 1.62;
+export const CL_PEAK_MAX = 1.78;
 export const CL_INCIPIENT_STALL_DEG = 20;
 export const STALL_AOA_SIM_DEG = 22; // sharp post-stall drop past 22 deg
 export const STALL_AOA_ARCADE_DEG = 27; // dampened stall onset in ARCADE mode
@@ -105,13 +105,13 @@ export const SWEEP_CL_REDUCTION = 0.35;
 export const FLARE_CL_BONUS = 0.14;
 
 // --- CD(alpha, wingSweep, payloadDrag) drag polar & spikes ---
-export const CD_ZERO_AOA = 0.036;
+export const CD_ZERO_AOA = 0.011;
 export const SWEEP_CD_REDUCTION = 0.35;
 export const CD_PAYLOAD_MAX = 0.018;
-export const CD_ALPHA_QUAD_PER_DEG2 = 0.00042;
+export const CD_ALPHA_QUAD_PER_DEG2 = 0.00022;
 export const CD_BETA_QUAD_PER_DEG2 = 0.00025;
-export const CD_HIGHSPEED_COEFF = 0.041;
-export const CD_HIGHSPEED_ONSET_KTS = 120;
+export const CD_HIGHSPEED_COEFF = 0.015;
+export const CD_HIGHSPEED_ONSET_KTS = 165;
 export const CD_HIGHSPEED_SPAN_KTS = 90;
 export const CD_FLARE_SPIKE = 0.58; // spikes on Ctrl/X wing flare
 export const CD_STALL_SPIKE = 0.65; // spikes when stalled past 22 deg
@@ -135,17 +135,17 @@ export const ARCADE_TRIM_PITCH_DEG = 2.0;
 // --- 6-state machine & organic / hybrid propulsion baselines ---
 export const TOUCHDOWN_CLEARANCE_M = 0.25;
 export const WING_MORPH_RATE = 5.5;
-export const BOOSTER_SPOOL_RATE = 6.0;
-export const FLAP_CYCLE_HZ = 2.1;
+export const BOOSTER_SPOOL_RATE = 14.0;
+export const FLAP_CYCLE_HZ = 2.4;
 export const HOVER_FLAP_CYCLE_HZ = 3.1;
-export const FLAP_FORWARD_THRUST_N = 6600;
-export const FLAP_LIFT_PULSE_N = 8400;
-export const HOVER_VERTICAL_THRUST_FACTOR = 1.12;
-export const STAMINA_DRAIN_FLAP_PER_S = 0.11;
-export const STAMINA_DRAIN_HOVER_PER_S = 0.22;
-export const STAMINA_REGEN_GLIDE_PER_S = 0.14;
-export const STAMINA_REGEN_GROUND_PER_S = 0.35;
-export const BOOSTER_COOL_BASE_PER_S = 0.1;
-export const BOOSTER_COOL_AIRFLOW_PER_S = 0.16;
+export const FLAP_FORWARD_THRUST_N = 13500;
+export const FLAP_LIFT_PULSE_N = 18500;
+export const HOVER_VERTICAL_THRUST_FACTOR = 1.45;
+export const STAMINA_DRAIN_FLAP_PER_S = 0.045;
+export const STAMINA_DRAIN_HOVER_PER_S = 0.085;
+export const STAMINA_REGEN_GLIDE_PER_S = 0.25;
+export const STAMINA_REGEN_GROUND_PER_S = 0.45;
+export const BOOSTER_COOL_BASE_PER_S = 0.18;
+export const BOOSTER_COOL_AIRFLOW_PER_S = 0.26;
 export const BOOSTER_OVERHEAT_RESET = 0.35;
 

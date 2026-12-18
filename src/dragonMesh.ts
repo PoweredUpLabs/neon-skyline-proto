@@ -45,7 +45,8 @@ export class DragonMesh {
   private readonly neckSegments: THREE.Group[] = [];
   private readonly headPivot: THREE.Group;
   private readonly tailSegments: THREE.Group[] = [];
-  private readonly legPivots: THREE.Group[] = [];
+  private readonly frontLegPivots: THREE.Group[] = [];
+  private readonly hindLegPivots: THREE.Group[] = [];
   private readonly leftWing: WingRig;
   private readonly rightWing: WingRig;
 
@@ -153,42 +154,128 @@ export class DragonMesh {
       this.organicGroup.add(spine);
     }
 
-    // Four organic clawed limbs (tuck smoothly in flight, stand on pad when Grounded)
-    const legSpecs: Array<{ x: number; z: number; scale: number }> = [
-      { x: 0.74, z: 1.05, scale: 0.92 },
-      { x: -0.74, z: 1.05, scale: 0.92 },
-      { x: 0.68, z: -1.55, scale: 1.05 },
-      { x: -0.68, z: -1.55, scale: 1.05 },
+    // Four prominent quadruped organic legs + sculpted clawed dragon feet
+    const legSpecs: Array<{
+      x: number;
+      y: number;
+      z: number;
+      scale: number;
+      splayX: 1 | -1;
+      front: boolean;
+    }> = [
+      { x: 1.02, y: 1.24, z: 1.12, scale: 0.96, splayX: 1, front: true },
+      { x: -1.02, y: 1.24, z: 1.12, scale: 0.96, splayX: -1, front: true },
+      { x: 1.00, y: 1.28, z: -1.62, scale: 1.12, splayX: 1, front: false },
+      { x: -1.00, y: 1.28, z: -1.62, scale: 1.12, splayX: -1, front: false },
     ];
     for (const spec of legSpecs) {
       const legPivot = new THREE.Group();
-      legPivot.position.set(spec.x, 1.15, spec.z);
+      legPivot.position.set(spec.x, spec.y, spec.z);
 
-      const thigh = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24 * spec.scale, 0.18 * spec.scale, 0.72, 8),
+      // Muscular organic shoulder / haunch bulb
+      const jointBulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.36 * spec.scale, 10, 8),
         scaleMat,
       );
-      thigh.position.set(0, -0.32, -0.08);
-      thigh.rotation.x = 0.25;
-      legPivot.add(thigh);
+      jointBulb.scale.set(0.85, 1.1, 1.22);
+      jointBulb.position.set(0, -0.1, 0);
+      legPivot.add(jointBulb);
 
-      const shin = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16 * spec.scale, 0.13 * spec.scale, 0.68, 8),
+      // Upper limb (humerus / femur)
+      const upperLeg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24 * spec.scale, 0.19 * spec.scale, 0.64, 8),
+        scaleMat,
+      );
+      upperLeg.position.set(
+        0.06 * spec.splayX,
+        -0.38,
+        spec.front ? -0.06 : 0.1,
+      );
+      upperLeg.rotation.z = -0.16 * spec.splayX;
+      upperLeg.rotation.x = spec.front ? 0.22 : -0.28;
+      legPivot.add(upperLeg);
+
+      // Muscular lower limb / shin down to ankle
+      const lowerLeg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18 * spec.scale, 0.15 * spec.scale, 0.66, 8),
         darkScaleMat,
       );
-      shin.position.set(0, -0.82, 0.05);
-      shin.rotation.x = -0.22;
-      legPivot.add(shin);
+      lowerLeg.position.set(
+        0.12 * spec.splayX,
+        -0.84,
+        spec.front ? 0.04 : -0.02,
+      );
+      lowerLeg.rotation.z = -0.06 * spec.splayX;
+      lowerLeg.rotation.x = spec.front ? -0.22 : 0.24;
+      legPivot.add(lowerLeg);
 
-      for (const c of [-0.12, 0, 0.12]) {
-        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.26, 5), hornMat);
-        claw.position.set(c, -1.12, 0.24);
-        claw.rotation.x = Math.PI * 0.42;
-        legPivot.add(claw);
+      // Wide sculpted reptilian dragon foot planted cleanly at world y ~ 0 when grounded
+      const footGroup = new THREE.Group();
+      footGroup.position.set(
+        0.14 * spec.splayX,
+        -spec.y + 0.09,
+        spec.front ? 0.14 : 0.08,
+      );
+
+      const footPad = new THREE.Mesh(
+        new THREE.BoxGeometry(0.48 * spec.scale, 0.15, 0.54 * spec.scale),
+        bellyMat,
+      );
+      footPad.position.set(0, -0.015, 0.04);
+      footGroup.add(footPad);
+
+      const footArch = new THREE.Mesh(
+        new THREE.SphereGeometry(0.25 * spec.scale, 8, 6),
+        darkScaleMat,
+      );
+      footArch.scale.set(1.05, 0.55, 1.25);
+      footArch.position.set(0, 0.05, 0.02);
+      footGroup.add(footArch);
+
+      // Three fanned forward toes + large curved ivory talons
+      const toeOffsets = [-0.18, 0, 0.18];
+      const toeYaws = [0.28, 0, -0.28];
+      for (let t = 0; t < toeOffsets.length; t++) {
+        const tx = toeOffsets[t]! * spec.scale;
+        const toeWrap = new THREE.Group();
+        toeWrap.position.set(tx, -0.01, 0.22 * spec.scale);
+        toeWrap.rotation.y = toeYaws[t]!;
+
+        const toeSegment = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.075 * spec.scale, 0.065 * spec.scale, 0.24 * spec.scale, 6),
+          darkScaleMat,
+        );
+        toeSegment.rotation.x = Math.PI * 0.45;
+        toeSegment.position.set(0, -0.01, 0.11 * spec.scale);
+        toeWrap.add(toeSegment);
+
+        const claw = new THREE.Mesh(
+          new THREE.ConeGeometry(0.085 * spec.scale, 0.38 * spec.scale, 6),
+          hornMat,
+        );
+        claw.position.set(0, -0.02, 0.33 * spec.scale);
+        claw.rotation.x = Math.PI * 0.44;
+        toeWrap.add(claw);
+
+        footGroup.add(toeWrap);
       }
 
+      // Opposing rear dewclaw
+      const rearClaw = new THREE.Mesh(
+        new THREE.ConeGeometry(0.07 * spec.scale, 0.28 * spec.scale, 5),
+        hornMat,
+      );
+      rearClaw.position.set(0, -0.02, -0.3 * spec.scale);
+      rearClaw.rotation.x = -Math.PI * 0.38;
+      footGroup.add(rearClaw);
+
+      legPivot.add(footGroup);
       this.organicGroup.add(legPivot);
-      this.legPivots.push(legPivot);
+      if (spec.front) {
+        this.frontLegPivots.push(legPivot);
+      } else {
+        this.hindLegPivots.push(legPivot);
+      }
     }
 
     // --- Articulated 3-segment organic neck + horned dragon head ---
@@ -689,7 +776,7 @@ export class DragonMesh {
     let targetOuterLag = 0;
     if (isFlapping || telemetry.flapPhase > 0.001) {
       const phaseRad = telemetry.flapPhase * Math.PI * 2;
-      const amp = isHover ? 0.68 : 0.56;
+      const amp = isHover ? 0.84 : 0.76;
       targetFlap = Math.sin(phaseRad) * amp;
       // Outer wing lags behind inner wing for organic avian/draconic whip
       targetOuterLag = Math.sin(phaseRad - 0.85) * amp * 0.85;
@@ -731,10 +818,23 @@ export class DragonMesh {
       seg.rotation.x = (isFlapping ? -this.smoothFlap * 0.12 : 0.02) * weight;
     }
 
-    // Legs stand down on pad when Grounded, tuck sleekly backward in flight
-    const legTuck = lerp(-1.05, 0.0, this.smoothGroundFold);
-    for (const leg of this.legPivots) {
-      leg.rotation.x = legTuck;
+    // All 4 quadruped legs stand upright on pad when Grounded, trail organically in glide/flap, tuck sleeker on sweep
+    const flapRecoil = isFlapping ? -this.smoothFlap * 0.14 : 0;
+    const frontLegPose = lerp(
+      -0.45 - 0.37 * this.smoothSweep + flapRecoil,
+      0.0,
+      this.smoothGroundFold,
+    );
+    const hindLegPose = lerp(
+      -0.62 - 0.2 * this.smoothSweep + flapRecoil * 1.1,
+      0.0,
+      this.smoothGroundFold,
+    );
+    for (const leg of this.frontLegPivots) {
+      leg.rotation.x = frontLegPose;
+    }
+    for (const leg of this.hindLegPivots) {
+      leg.rotation.x = hindLegPose;
     }
 
     // --- 4. World-Space Wingtip Vortex & Stall Trails ---

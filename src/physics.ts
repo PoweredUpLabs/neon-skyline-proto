@@ -121,8 +121,7 @@ const BAROMETRIC_DECAY_K = -Math.log(CEILING_RHO_RATIO);
 const CL_LINEAR_SLOPE = (CL_LINEAR_MAX - CL_ZERO_AOA) / CL_LINEAR_LIMIT_DEG;
 
 // --- Task 2.2 hybrid propulsion, Ek, thermal lockout & multi-stage stall parameters ---
-const SPEED_REGIME_LOW_KTS = 45; // < 45 kts: flaps 75-85% lift, idle micro-pulses 10-30%
-const SPEED_REGIME_GLIDE_KTS = 90; // 45-90 kts: aerodynamic glide takeover
+const SPEED_REGIME_GLIDE_KTS = 90; // < 90 kts: aerodynamic glide takeover
 const SPEED_REGIME_RIGID_KTS = 140; // > 140 kts: rigid swept lifting body, 0 stamina drain, 100% axial boost
 const IDLE_MICROPULSE_HZ = 1.05;
 
@@ -338,6 +337,8 @@ export class FlightPhysics {
   private wingSweep = 0;
   private wingFlare = 0;
   private flapPhase = 0;
+  private flapStrokeTimerS = 0;
+  private flapImpulseCooldownS = 0;
   private ekNormalized = 0;
   private stallStage: StallStage = 0;
 
@@ -360,6 +361,7 @@ export class FlightPhysics {
   private readonly tmpSideDir = new THREE.Vector3();
   private readonly tmpThrustLocal = new THREE.Vector3();
   private readonly tmpThrustWorld = new THREE.Vector3();
+  private readonly tmpHorizForward = new THREE.Vector3(0, 0, 1);
   private readonly tmpForceNonGrav = new THREE.Vector3();
   private readonly tmpHorizonRight = new THREE.Vector3();
   private readonly tmpHorizonUp = new THREE.Vector3();
@@ -446,6 +448,8 @@ export class FlightPhysics {
     this.wingSweep = 0;
     this.wingFlare = 0;
     this.flapPhase = 0;
+    this.flapStrokeTimerS = 0;
+    this.flapImpulseCooldownS = 0;
     this.ekNormalized = 0;
     this.stallStage = 0;
 
@@ -489,6 +493,8 @@ export class FlightPhysics {
     this.grounded = speedMps <= 0.1;
     this.onPadId = null;
     this.flowSeparated = false;
+    this.flapStrokeTimerS = 0;
+    this.flapImpulseCooldownS = 0;
     this.flightState = this.grounded ? 'Grounded' : 'ExtendedWingGlide';
     this.zoneId = zoneId ?? this.inferZoneFromPosition(position.x, position.z);
     this.smoothedGLoad = 1;
@@ -611,6 +617,8 @@ export class FlightPhysics {
     consumeEdgeHotkeys: boolean,
   ): void {
     this.simTimeS += dt;
+    this.flapStrokeTimerS = Math.max(0, this.flapStrokeTimerS - dt);
+    this.flapImpulseCooldownS = Math.max(0, this.flapImpulseCooldownS - dt);
 
     // 1. Edge-triggered hotkeys
     if (consumeEdgeHotkeys) {
@@ -726,8 +734,65 @@ export class FlightPhysics {
     // 6. Propulsion availability & 6-State Machine resolution
     // Note: at 0% Stamina, flap lift drops 50% rather than locking out completely;
     // above 140 kts wings lock into a rigid swept lifting body with zero flapping/stamina drain.
+    const forwardPush = clamp(-input.pitch, 0, 1);
+    this.tmpHorizForward.set(this.forward.x, 0, this.forward.z);
+    if (this.tmpHorizForward.lengthSq() > 1e-6) {
+      this.tmpHorizForward.normalize();
+    } else {
+      this.tmpHorizForward.set(0, 0, 1);
+    }
+
+    // Immediate elevation & directional wing-stroke impulse on every Flap press
+    if (
+      consumeEdgeHotkeys &&
+      input.flapJustPressed &&
+      iasKts <= SPEED_REGIME_RIGID_KTS
+    ) {
+      this.flapStrokeTimerS = 0.42;
+      if (this.flapPhase < 0.08 || this.flapPhase > 0.65) {
+        this.flapPhase = 0.12;
+      }
+      if (this.flapImpulseCooldownS <= 0) {
+        this.flapImpulseCooldownS = 0.22;
+        const massScale = BASE_MASS_KG / totalMassKg;
+        const staminaScale = 0.55 + 0.45 * clamp(this.stamina / 0.25, 0, 1);
+        const airScale = clamp(0.45 + 0.55 * rhoRatio, 0.35, 1);
+        const speedTaper = 1 - smoothstep(90, SPEED_REGIME_RIGID_KTS, iasKts);
+        const eff = massScale * staminaScale * airScale * speedTaper;
+
+        if (this.grounded) {
+          this.grounded = false;
+          this.onPadId = null;
+          this.flowSeparated = false;
+          const vertKick = (11.5 - 2.5 * forwardPush) * massScale * staminaScale;
+          this.velocity.y = Math.max(this.velocity.y, vertKick);
+          if (forwardPush > 0.05) {
+            this.velocity.addScaledVector(
+              this.tmpHorizForward,
+              11.5 * forwardPush * massScale * staminaScale,
+            );
+          }
+        } else {
+          this.flowSeparated = false;
+          if (this.velocity.y < 0) {
+            this.velocity.y *= 0.22;
+          }
+          const vertKick = (8.8 - 2.2 * forwardPush) * eff;
+          this.velocity.y = Math.min(this.velocity.y + vertKick, 18.5);
+          if (forwardPush > 0.05) {
+            this.velocity.addScaledVector(
+              this.tmpHorizForward,
+              10.5 * forwardPush * eff,
+            );
+          }
+        }
+      }
+    }
+
     const flapRequested =
-      (consumeEdgeHotkeys && input.flapJustPressed) || input.flap;
+      (consumeEdgeHotkeys && input.flapJustPressed) ||
+      input.flap ||
+      this.flapStrokeTimerS > 0;
     const canFlap = flapRequested && iasKts <= SPEED_REGIME_RIGID_KTS;
     const canBoost =
       this.boosterKitId !== 0 && !this.boosterOverheated && input.boost;
@@ -835,7 +900,7 @@ export class FlightPhysics {
           ? clamp(aoaDeg, 0, 14)
           : aoaDeg;
 
-      const cl = evaluateCL(
+      let cl = evaluateCL(
         effectiveWingAoa,
         effectiveWingSweep,
         this.wingFlare,
@@ -843,6 +908,10 @@ export class FlightPhysics {
         this.flightMode,
         kit.baseStallKts,
       );
+      if (iasKts > 105 && !this.flowSeparated) {
+        const highSpeedWashout = smoothstep(105, 190, iasKts);
+        cl -= (CL_ZERO_AOA - 0.12) * highSpeedWashout * (1 - effectiveWingSweep);
+      }
       let cd = evaluateCD(
         effectiveWingAoa,
         effectiveWingSweep,
@@ -916,12 +985,12 @@ export class FlightPhysics {
       const cyclicPulse = 1 + 0.09 * Math.sin(this.flapPhase * Math.PI * 2);
       const hoverDensityFactor = clamp(0.45 + 0.55 * rhoRatio, 0.3, 1);
 
-      // Proportional vertical sink arrest: arrests a -9 to -15 m/s stall sink into steady hover in 1.5-2.5 s
-      let desiredUpAccel = GRAVITY_MPS2;
+      // Proportional vertical sink arrest & sustained hover climb
+      let desiredUpAccel = GRAVITY_MPS2 + 4.5;
       if (this.velocity.y < 0) {
-        desiredUpAccel += clamp(-this.velocity.y * 1.38, 0, 7.0);
-      } else if (this.velocity.y > 0.6) {
-        desiredUpAccel -= clamp((this.velocity.y - 0.6) * 1.4, 0, 4.0);
+        desiredUpAccel += clamp(-this.velocity.y * 1.65, 0, 14.0);
+      } else if (this.velocity.y > 4.5) {
+        desiredUpAccel -= clamp((this.velocity.y - 4.5) * 1.5, 0, 9.0);
       }
 
       const hoverUpForce =
@@ -931,12 +1000,19 @@ export class FlightPhysics {
         staminaLiftMult *
         hoverDensityFactor;
 
-      this.tmpForceNonGrav.y += hoverUpForce * 0.8;
-      this.tmpForceNonGrav.addScaledVector(this.up, hoverUpForce * 0.2);
-      this.tmpForceNonGrav.addScaledVector(
-        this.forward,
-        -clamp(input.pitch, -1, 1) * weightN * 0.18 * staminaLiftMult,
-      );
+      this.tmpForceNonGrav.y += hoverUpForce * 0.85;
+      this.tmpForceNonGrav.addScaledVector(this.up, hoverUpForce * 0.15);
+      if (forwardPush > 0.05) {
+        this.tmpForceNonGrav.addScaledVector(
+          this.tmpHorizForward,
+          forwardPush * weightN * 0.55 * staminaLiftMult,
+        );
+      } else if (input.pitch > 0.05) {
+        this.tmpForceNonGrav.addScaledVector(
+          this.tmpHorizForward,
+          -clamp(input.pitch, 0, 1) * weightN * 0.18 * staminaLiftMult,
+        );
+      }
 
       // Horizontal hover damping for pinpoint rooftop pad touchdowns
       this.tmpForceNonGrav.x += -this.velocity.x * totalMassKg * 1.45;
@@ -949,34 +1025,18 @@ export class FlightPhysics {
     } else if (isHybridFlapping) {
       this.flapPhase = (this.flapPhase + FLAP_CYCLE_HZ * dt) % 1;
       const downstroke = Math.max(0, Math.sin(this.flapPhase * Math.PI * 2));
-      const pulse = 0.55 + 0.75 * downstroke;
+      const pulse = 0.85 + 0.55 * downstroke;
       const payloadEffort = 1 + 0.45 * payloadNorm;
 
-      // Speed regimes:
-      //   < 45 kts: flaps provide 75-85%+ lift support
-      //   45-90 kts: aerodynamic glide takeover tapers vertical flap lift smoothly
-      //   90-140 kts: tapers remaining flap output to 0 at 140 kts rigid-body lock
-      const glideTakeover = smoothstep(
-        SPEED_REGIME_LOW_KTS,
-        SPEED_REGIME_GLIDE_KTS,
-        iasKts,
-      );
+      const flapLiftRegime = 1 - smoothstep(85, SPEED_REGIME_RIGID_KTS, iasKts);
       const rigidTaper =
         1 - smoothstep(SPEED_REGIME_GLIDE_KTS, SPEED_REGIME_RIGID_KTS, iasKts);
-      const flapLiftRegime = (1 - 0.62 * glideTakeover) * rigidTaper;
 
       const organicCruiseKts = BOOSTER_KITS[0].cruiseKts;
       const advanceRatio = clamp(tasKts / (organicCruiseKts * 1.12), 0, 1);
       const advanceFactor =
         Math.max(0.16, 1 - 0.84 * Math.pow(advanceRatio, 1.6)) * rigidTaper;
 
-      const forwardFlapThrust =
-        FLAP_FORWARD_THRUST_N *
-        payloadEffort *
-        pulse *
-        staminaLiftMult *
-        rhoRatio *
-        advanceFactor;
       const upwardFlapLift =
         FLAP_LIFT_PULSE_N *
         payloadEffort *
@@ -985,9 +1045,25 @@ export class FlightPhysics {
         staminaLiftMult *
         rhoRatio;
 
-      this.tmpForceNonGrav.addScaledVector(this.forward, forwardFlapThrust);
-      this.tmpForceNonGrav.addScaledVector(this.up, upwardFlapLift * 0.65);
-      this.tmpForceNonGrav.y += upwardFlapLift * 0.35;
+      if (forwardPush <= 0.05) {
+        // Pure vertical upward thrust when joystick is not pushed forward
+        this.tmpForceNonGrav.y += upwardFlapLift;
+      } else {
+        // Downward & backward wing stroke -> pulls dragon UP and FORWARD
+        this.tmpForceNonGrav.y += upwardFlapLift * (1 - 0.22 * forwardPush);
+        const forwardFlapThrust =
+          FLAP_FORWARD_THRUST_N *
+          forwardPush *
+          payloadEffort *
+          pulse *
+          staminaLiftMult *
+          rhoRatio *
+          advanceFactor;
+        this.tmpForceNonGrav.addScaledVector(
+          this.tmpHorizForward,
+          forwardFlapThrust,
+        );
+      }
 
       const flapDrain =
         STAMINA_DRAIN_FLAP_PER_S *
@@ -996,21 +1072,27 @@ export class FlightPhysics {
         dt;
       this.stamina = clamp(this.stamina - flapDrain, 0, 1);
     } else {
-      // Idle micro-pulses (10-30% lift) below 45 kts when airborne & wings extended
-      const allowIdleMicroPulse =
+      // Long soaring glide cushion below 60 kts when wings are extended
+      const allowSoaringCushion =
         !this.grounded &&
-        iasKts < SPEED_REGIME_LOW_KTS &&
+        iasKts < 60 &&
         this.wingSweep < 0.25 &&
-        input.pitch >= -0.35;
+        currentAttitude.pitchDeg > -25;
 
-      if (allowIdleMicroPulse) {
+      if (allowSoaringCushion) {
         this.flapPhase = (this.flapPhase + IDLE_MICROPULSE_HZ * dt) % 1;
-        const lowSpeedFrac = 1 - iasKts / SPEED_REGIME_LOW_KTS;
+        const lowSpeedFrac = 1 - iasKts / 60;
         const microFraction =
-          (0.1 + 0.18 * lowSpeedFrac) *
-          (0.75 + 0.25 * Math.sin(this.flapPhase * Math.PI * 2));
+          (0.35 + 0.3 * lowSpeedFrac) *
+          (0.85 + 0.15 * Math.sin(this.flapPhase * Math.PI * 2));
         const microLiftN = weightN * microFraction * staminaLiftMult * rhoRatio;
-        this.tmpForceNonGrav.addScaledVector(this.up, microLiftN);
+        this.tmpForceNonGrav.y += microLiftN * 0.7;
+        this.tmpForceNonGrav.addScaledVector(this.up, microLiftN * 0.3);
+        if (this.velocity.y < -1.8) {
+          const cushionN =
+            Math.min(-this.velocity.y - 1.8, 8) * totalMassKg * 1.65 * rhoRatio;
+          this.tmpForceNonGrav.y += cushionN;
+        }
       } else if (this.flapPhase > 0) {
         // Return wingbeat phase smoothly to neutral glide/rigid rest pose (0)
         if (this.flapPhase > 0.5) {
@@ -1098,7 +1180,9 @@ export class FlightPhysics {
       this.velocity.x += horizAx * dt;
       this.velocity.z += horizAz * dt;
 
-      const frictionDecay = Math.exp(-3.5 * dt);
+      const frictionDecay = Math.exp(
+        (this.flightState === 'AfterburnerBoost' ? -0.35 : -3.5) * dt,
+      );
       this.velocity.x *= frictionDecay;
       this.velocity.z *= frictionDecay;
       if (Math.hypot(this.velocity.x, this.velocity.z) < 0.05) {
@@ -1219,7 +1303,7 @@ export class FlightPhysics {
       if (canFlap) {
         this.grounded = false;
         this.onPadId = null;
-        this.velocity.y = Math.max(this.velocity.y, 3.8);
+        this.velocity.y = Math.max(this.velocity.y, 10.5);
         if (input.flare || pitchDeg > 24) {
           this.flightState = 'PostStallHover';
         } else {
@@ -1241,12 +1325,12 @@ export class FlightPhysics {
     }
 
     if (canFlap) {
-      // Hold Space flared at low speed to arrest sink into PostStallHover
+      // Hold flap flared at low speed to arrest sink into PostStallHover
       const hoverEntry =
         iasKts < dynamicStallKts + STALL_STAGE1_MARGIN_KTS &&
         (input.flare ||
           pitchDeg > 20 ||
-          (this.flightState === 'PostStallHover' && input.pitch >= -0.25));
+          (this.flightState === 'PostStallHover' && input.pitch >= -0.15));
       if (hoverEntry) {
         this.flightState = 'PostStallHover';
         this.flowSeparated = false;
@@ -1256,12 +1340,13 @@ export class FlightPhysics {
       return;
     }
 
-    // Stage 2 Active Stall: (|alpha| > 22 deg && V_ias < V_stall), latched flow separation, or deep sub-stall airspeed
+    // Stage 2 Active Stall: (|alpha| > 22 deg && V_ias < V_stall), latched flow separation, or steep deep sub-stall
     const stage2AoAAndSpeed =
       Math.abs(aoaDeg) > stallOnsetDeg && iasKts < dynamicStallKts;
     const deepSubStall =
       iasKts <
-      dynamicStallKts * (this.flightState === 'Stalled' ? 0.98 : 0.88);
+        dynamicStallKts * (this.flightState === 'Stalled' ? 0.72 : 0.42) &&
+      (pitchDeg > 10 || this.velocity.y < -7.5);
     if (stage2AoAAndSpeed || this.flowSeparated || deepSubStall) {
       this.flightState = 'Stalled';
       return;
@@ -1334,6 +1419,20 @@ export class FlightPhysics {
         effectivePitchCmd * MAX_PITCH_RATE_RAD * aeroPitchRollAuth;
       let targetRollRate = rollCmd * MAX_ROLL_RATE_RAD * aeroPitchRollAuth;
       let targetYawRate = yawCmd * MAX_YAW_RATE_RAD * yawAuthority;
+
+      // Low-speed forward-flap guard: hold athletic ~-12 deg lean instead of plunging nose-first into pad
+      if (
+        (this.flightState === 'FlappingAscent' ||
+          (this.flightState === 'AfterburnerBoost' && input.flap)) &&
+        input.pitch < 0 &&
+        iasKts < 75 &&
+        pitchDeg < -12
+      ) {
+        targetPitchRate = Math.max(
+          targetPitchRate,
+          (-12 - pitchDeg) * DEG_TO_RAD * 2.5,
+        );
+      }
 
       // Bank-to-turn kinematic coordination & aerodynamic weathercock stability
       const rollRad = rollDeg * DEG_TO_RAD;
