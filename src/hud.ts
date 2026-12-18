@@ -350,10 +350,7 @@ export class ScaleBusHud {
     // 4. Right Vertical Tape: Altimeter (ASL/AGL ft) + VSI (fpm)
     this.drawAltTape(ctx, cx + tapeOffset, cy, t);
 
-    // 5. Alerts: GPWS PULL UP (rapid low-altitude dive only)
-    this.drawAlerts(ctx, cx, cy, t);
-
-    // 6. Bottom Telemetry Cluster: Stamina, Heat/OVERHEAT, Ek, State, Mode, Cam, Kit, Payload, Circuit
+    // 5. Bottom Telemetry Cluster: Stamina, Heat/OVERHEAT, Ek, State, Mode, Cam, Kit, Payload, Circuit
     this.drawBottomCluster(ctx, w, h, t, ekNormalized, overheatLockoutS, circuit);
 
     ctx.restore();
@@ -832,39 +829,6 @@ export class ScaleBusHud {
     ctx.fillText(`${sign}${Math.round(t.verticalSpeedFpm)} fpm`, x, top + tapeH + 27);
 
     ctx.restore();
-  }
-
-  private drawAlerts(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    t: FlightTelemetry,
-  ): void {
-    const flash = Math.sin(this.hudTime * 14) > 0;
-
-    // GPWS PULL UP alert: rapid low-altitude dive only
-    const sinkFps = -t.verticalSpeedFpm / 60;
-    const timeToGroundS = sinkFps > 1 ? t.aglFt / sinkFps : 999;
-    const gpwsPullUp =
-      !t.grounded &&
-      t.verticalSpeedFpm < -1400 &&
-      timeToGroundS < 2.2;
-
-    if (gpwsPullUp && flash) {
-      ctx.save();
-      const boxW = 190;
-      const boxY = cy - 120;
-      ctx.fillStyle = 'rgba(180, 18, 42, 0.88)';
-      ctx.strokeStyle = CRIMSON;
-      ctx.lineWidth = 2;
-      ctx.fillRect(cx - boxW * 0.5, boxY, boxW, 28);
-      ctx.strokeRect(cx - boxW * 0.5, boxY, boxW, 28);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 14px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('▲ PULL UP ▲', cx, boxY + 19);
-      ctx.restore();
-    }
   }
 
   private drawBottomCluster(

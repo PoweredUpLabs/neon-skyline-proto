@@ -1,7 +1,7 @@
 # Handoff State — Neon Skyline Prototype
-- **Release / Build Stamp:** `v0.1.0` (`v26.12.17b14`)
-- **Last Completed Task:** Audio, Fixed-Wing & Silhouette Polish — True fixed-wing glider/boosted rest aerodynamics (`src/physics.ts`, `src/dragonMesh.ts`) with camber reflex, zero banked spiral-dive & weathercock tail stability, 4-layer broadband jet-engine roar (`src/audio.ts`), helicopter hold-flap vertical climb, stall warnings removed, auto-leveling OFF by default (+ `H` toggle), cleared `+Z` launch corridor, and widened 4-footed dragon stance
-- **Last Passing Commit:** Polish pass v26.12.17b14 on `main` (`npm run build` clean)
+- **Release / Build Stamp:** `v0.1.0` (`v26.12.17b15`)
+- **Last Completed Task:** Warnings, Sub-Bass Jet Audio & On-Axis Flap Polish — Removed pre-stall/stall and GPWS `PULL UP` HUD & audio warnings (`src/hud.ts`, `src/audio.ts`), deepened fighter-jet audio with low-octave sub-bass brown-noise rumble & `+5 dB` lowshelf roar, locked on-axis vertical wing flaps + nose-down forward flap thrust (`src/physics.ts`), fixed-wing rest/glide/boost aerodynamics, auto-leveling OFF by default (+ `H` toggle), cleared `+Z` launch corridor, and widened 4-footed dragon stance
+- **Last Passing Commit:** Polish pass v26.12.17b15 on `main` (`npm run build` clean)
 - **Next Task:** `None (MVP complete)`
 - **Active Model:** Gemini 4 Neon
 - **Local Run:** `npm install && npm run dev` (`vite` compiles TS live with HMR; `npm run build` -> `tsc --noEmit && vite build`)

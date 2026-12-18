@@ -722,7 +722,8 @@ export class FlightPhysics {
 
     // 6. Propulsion availability & State Machine resolution
     // Above 140 kts wings lock into a rigid swept lifting body with zero flapping/stamina drain.
-    const forwardPush = clamp(-input.pitch, 0, 1);
+    const noseDownPitchFactor = clamp((-currentAttitude.pitchDeg - 2) / 22, 0, 1);
+    const forwardPush = Math.max(clamp(-input.pitch, 0, 1), noseDownPitchFactor);
     this.tmpHorizForward.set(this.forward.x, 0, this.forward.z);
     if (this.tmpHorizForward.lengthSq() > 1e-6) {
       this.tmpHorizForward.normalize();
@@ -936,7 +937,10 @@ export class FlightPhysics {
         cd += bleedDrag;
       }
 
-      const liftMag = qBarLift * WING_AREA_M2 * cl * wingFlowBlend;
+      const flapAeroScale = isHybridFlapping
+        ? smoothstep(14, 34, forwardAirMps)
+        : 1;
+      const liftMag = qBarLift * WING_AREA_M2 * cl * wingFlowBlend * flapAeroScale;
       let dragMag = qBar * WING_AREA_M2 * cd;
       if (isHybridFlapping || isHovering) {
         dragMag *= clamp(forwardAirMps / 14, 0.18, 1);
@@ -1432,21 +1436,25 @@ export class FlightPhysics {
       let targetRollRate = rollCmd * MAX_ROLL_RATE_RAD * aeroPitchRollAuth;
       let targetYawRate = yawCmd * MAX_YAW_RATE_RAD * yawAuthority;
 
-      // Low-speed forward-flap guard: hold sleek ~-4 deg forward lean for clean surge -> boost handoff
+      // Low-speed forward-flap guard: allow clean nose-down pitch (-26 deg) to drive forward flap thrust
       if (
         (this.flightState === 'FlappingAscent' ||
           (this.flightState === 'AfterburnerBoost' && input.flap)) &&
         input.pitch < 0 &&
         iasKts < 75 &&
-        pitchDeg < -4
+        pitchDeg < -26
       ) {
         targetPitchRate = Math.max(
           targetPitchRate,
-          (-4 - pitchDeg) * DEG_TO_RAD * 4.5,
+          (-26 - pitchDeg) * DEG_TO_RAD * 4.5,
         );
       }
 
       // Bank-to-turn kinematic coordination & aerodynamic weathercock stability
+      // Suppressed during low-speed wing flapping so flapping pulls strictly on-axis without twisting roll/yaw
+      const flapTurnSuppress = isMuscularActive
+        ? smoothstep(18, 34, forwardAirMps)
+        : 1;
       const forwardAeroBlend = smoothstep(8, 22, forwardAirMps);
       const rollRad = rollDeg * DEG_TO_RAD;
       const pitchRad = pitchDeg * DEG_TO_RAD;
@@ -1460,7 +1468,8 @@ export class FlightPhysics {
           bankTurnLiftFactor *
           Math.cos(pitchRad)) /
           speedMps) *
-        forwardAeroBlend;
+        forwardAeroBlend *
+        flapTurnSuppress;
 
       const bankTurnGain = this.flightMode === 'ARCADE' ? 0.94 : 0.92;
       targetYawRate += bankedTurnRateWorld * Math.cos(rollRad) * bankTurnGain;
@@ -1468,7 +1477,9 @@ export class FlightPhysics {
 
       if (iasKts > 15 && this.flightState !== 'PostStallHover') {
         const weathercockGain =
-          WEATHERCOCK_YAW_STABILITY * clamp(iasKts / 110, 0.2, 1.1);
+          WEATHERCOCK_YAW_STABILITY *
+          clamp(iasKts / 110, 0.2, 1.1) *
+          flapTurnSuppress;
         targetYawRate += -sideslipDeg * DEG_TO_RAD * weathercockGain;
       }
 

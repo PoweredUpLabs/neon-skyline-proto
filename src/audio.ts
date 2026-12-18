@@ -72,8 +72,8 @@ function createSeamlessNoiseBuffer(
 
 /**
  * 100% procedural Web Audio API sound engine for Neon Skyline Prototype.
- * Zero external audio assets; all wind, wingbeats, broadband fighter-jet boosters,
- * chimes, and GPWS alerts are synthesized in real time from FlightTelemetry.
+ * Zero external audio assets; all wind, wingbeats, deep sub-bass fighter-jet
+ * boosters, and chimes are synthesized in real time from FlightTelemetry.
  */
 export class FlightAudioEngine {
   private ctx: AudioContext | null = null;
@@ -95,9 +95,11 @@ export class FlightAudioEngine {
   private boosterRumbleGain: GainNode | null = null;
 
   private boosterSubOsc: OscillatorNode | null = null;
+  private boosterSubFilter: BiquadFilterNode | null = null;
   private boosterSubGain: GainNode | null = null;
 
   private boosterRoarSource: AudioBufferSourceNode | null = null;
+  private boosterRoarShelf: BiquadFilterNode | null = null;
   private boosterRoarFilter: BiquadFilterNode | null = null;
   private boosterRoarGain: GainNode | null = null;
 
@@ -109,13 +111,12 @@ export class FlightAudioEngine {
   private initialized = false;
   private simTime = 0;
 
-  // Edge-detection & alarm cadence timers
+  // Edge-detection timers
   private prevFlapPhase = 0;
   private prevFlapping = false;
   private lastWingbeatTime = -1;
   private prevBoosterActive = false;
   private prevOverheated = false;
-  private gpwsTimer = 0;
 
   /**
    * Lazily initializes or resumes the AudioContext on the first user gesture
@@ -170,9 +171,9 @@ export class FlightAudioEngine {
     this.preMasterGain.gain.value = 0.9;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -10;
+    this.compressor.threshold.value = -12;
     this.compressor.knee.value = 6;
-    this.compressor.ratio.value = 12;
+    this.compressor.ratio.value = 10;
     this.compressor.attack.value = 0.003;
     this.compressor.release.value = 0.12;
 
@@ -205,19 +206,19 @@ export class FlightAudioEngine {
     this.windGain.connect(this.preMasterGain);
     this.windSource.start();
 
-    // --- Layer 1: Sub-Bass Afterburner Rumble (Brown Noise + Soft Clip + Sine Sub) ---
+    // --- Layer 1: Thunderous Sub-Bass Jet Core (Low-Octave Brown Noise + Soft Clip + Lowpassed Sub) ---
     this.boosterRumbleSource = ctx.createBufferSource();
     this.boosterRumbleSource.buffer = this.brownNoiseBuffer;
     this.boosterRumbleSource.loop = true;
-    this.boosterRumbleSource.playbackRate.value = 0.85;
+    this.boosterRumbleSource.playbackRate.value = 0.65;
 
     this.boosterRumbleFilter = ctx.createBiquadFilter();
     this.boosterRumbleFilter.type = 'lowpass';
-    this.boosterRumbleFilter.frequency.value = 95;
-    this.boosterRumbleFilter.Q.value = 0.65;
+    this.boosterRumbleFilter.frequency.value = 120;
+    this.boosterRumbleFilter.Q.value = 0.85;
 
     this.boosterShaper = ctx.createWaveShaper();
-    this.boosterShaper.curve = makeSoftClipCurve(2.2);
+    this.boosterShaper.curve = makeSoftClipCurve(2.6);
     this.boosterShaper.oversample = '2x';
 
     this.boosterRumbleGain = ctx.createGain();
@@ -231,44 +232,55 @@ export class FlightAudioEngine {
 
     this.boosterSubOsc = ctx.createOscillator();
     this.boosterSubOsc.type = 'sine';
-    this.boosterSubOsc.frequency.value = 38;
+    this.boosterSubOsc.frequency.value = 48;
+
+    this.boosterSubFilter = ctx.createBiquadFilter();
+    this.boosterSubFilter.type = 'lowpass';
+    this.boosterSubFilter.frequency.value = 160;
 
     this.boosterSubGain = ctx.createGain();
     this.boosterSubGain.gain.value = 0;
 
-    this.boosterSubOsc.connect(this.boosterSubGain);
+    this.boosterSubOsc.connect(this.boosterSubFilter);
+    this.boosterSubFilter.connect(this.boosterSubGain);
     this.boosterSubGain.connect(this.preMasterGain);
     this.boosterSubOsc.start();
 
-    // --- Layer 2: Broadband Jet Exhaust Roar (Primary Fighter Jet Sound) ---
+    // --- Layer 2: Deep Broadband Jet Exhaust Roar (+5dB Lowshelf + Low-Octave Pink Tilt) ---
     this.boosterRoarSource = ctx.createBufferSource();
     this.boosterRoarSource.buffer = this.pinkNoiseBuffer;
     this.boosterRoarSource.loop = true;
-    this.boosterRoarSource.playbackRate.value = 1.07;
+    this.boosterRoarSource.playbackRate.value = 0.78;
+
+    this.boosterRoarShelf = ctx.createBiquadFilter();
+    this.boosterRoarShelf.type = 'lowshelf';
+    this.boosterRoarShelf.frequency.value = 220;
+    this.boosterRoarShelf.gain.value = 5.0;
 
     this.boosterRoarFilter = ctx.createBiquadFilter();
     this.boosterRoarFilter.type = 'lowpass';
-    this.boosterRoarFilter.frequency.value = 380;
+    this.boosterRoarFilter.frequency.value = 240;
     this.boosterRoarFilter.Q.value = 0.55;
 
     this.boosterRoarGain = ctx.createGain();
     this.boosterRoarGain.gain.value = 0;
 
-    this.boosterRoarSource.connect(this.boosterRoarFilter);
+    this.boosterRoarSource.connect(this.boosterRoarShelf);
+    this.boosterRoarShelf.connect(this.boosterRoarFilter);
     this.boosterRoarFilter.connect(this.boosterRoarGain);
     this.boosterRoarGain.connect(this.preMasterGain);
     this.boosterRoarSource.start();
 
-    // --- Layer 3: Supersonic Exhaust Air Shear / Hot Jet Hiss ---
+    // --- Layer 3: Warm Jet Nozzle Wash (Lower-Mid Broadband Shear, Zero Tinny Burr) ---
     this.boosterShearSource = ctx.createBufferSource();
     this.boosterShearSource.buffer = this.pinkNoiseBuffer;
     this.boosterShearSource.loop = true;
-    this.boosterShearSource.playbackRate.value = 0.93;
+    this.boosterShearSource.playbackRate.value = 0.88;
 
     this.boosterShearFilter = ctx.createBiquadFilter();
     this.boosterShearFilter.type = 'bandpass';
-    this.boosterShearFilter.frequency.value = 1400;
-    this.boosterShearFilter.Q.value = 0.65;
+    this.boosterShearFilter.frequency.value = 650;
+    this.boosterShearFilter.Q.value = 0.55;
 
     this.boosterShearGain = ctx.createGain();
     this.boosterShearGain.gain.value = 0;
@@ -307,9 +319,6 @@ export class FlightAudioEngine {
 
     // 3. Broadband Fighter-Jet / Afterburner Roar
     this.updateBoosterRoar(telemetry, now);
-
-    // 4. GPWS Dive Alert Only (stall alarms removed for dragon vertical freedom)
-    this.updateAlarms(telemetry, dt, now);
   }
 
   private updateWindRush(t: FlightTelemetry, now: number): void {
@@ -443,28 +452,28 @@ export class FlightAudioEngine {
     }
     this.prevBoosterActive = boosterActive;
 
-    const tierScale = isOverclocked ? 1.0 : 0.72;
+    const tierScale = isOverclocked ? 1.0 : 0.82;
     const speedRatio = clamp(t.iasKts / 285, 0, 1);
 
-    // Layer 1: Deep brown-noise rumble + clean low sine sub-weight (zero sawtooth buzz)
-    const rumbleCutoff = 95 + throttle * (isOverclocked ? 195 : 115) + heat * 40;
-    const subFreq = 38 + throttle * (isOverclocked ? 16 : 12);
+    // Layer 1: Thunderous brown-noise sub-bass jet core + lowpassed sine weight
+    const rumbleCutoff = 120 + throttle * (isOverclocked ? 220 : 140) + heat * 40;
+    const subFreq = 48 + throttle * (isOverclocked ? 18 : 14);
 
-    // Layer 2: Broadband fighter-jet exhaust roar
-    const roarCutoff = 380 + throttle * (isOverclocked ? 3420 : 1820) + heat * 350;
+    // Layer 2: Deep broadband fighter-jet exhaust roar
+    const roarCutoff = 240 + throttle * (isOverclocked ? 1510 : 910) + heat * 240;
 
-    // Layer 3: Supersonic exhaust air shear
+    // Layer 3: Warm lower-mid jet nozzle wash
     const shearCutoff = clamp(
-      1400 + throttle * (isOverclocked ? 1900 : 1250) + speedRatio * 450,
-      1200,
-      3800,
+      650 + throttle * (isOverclocked ? 1200 : 800) + speedRatio * 300,
+      600,
+      2100,
     );
 
     const active = throttle > 0.01;
-    const rumbleGain = active ? throttle * 0.26 * tierScale : 0;
-    const subGain = active ? clamp(throttle * 0.055 * tierScale, 0, 0.055) : 0;
-    const roarGain = active ? throttle * 0.28 * tierScale : 0;
-    const shearGain = active ? throttle * (isOverclocked ? 0.18 : 0.11) : 0;
+    const rumbleGain = active ? throttle * 0.46 * tierScale : 0;
+    const subGain = active ? clamp(throttle * 0.11 * tierScale, 0, 0.12) : 0;
+    const roarGain = active ? throttle * 0.38 * tierScale : 0;
+    const shearGain = active ? throttle * (isOverclocked ? 0.15 : 0.09) : 0;
 
     this.boosterRumbleFilter.frequency.setTargetAtTime(rumbleCutoff, now, 0.045);
     this.boosterRumbleGain.gain.setTargetAtTime(rumbleGain, now, 0.04);
@@ -482,41 +491,41 @@ export class FlightAudioEngine {
   private triggerAfterburnerIgnition(isOverclocked: boolean, now: number): void {
     if (!this.ctx || !this.preMasterGain || !this.brownNoiseBuffer) return;
 
-    // Visceral low-frequency ignition pressure punch (78 -> 30 Hz)
+    // Deep sub-bass ignition pressure boom (68 -> 26 Hz)
     const boomOsc = this.ctx.createOscillator();
     const boomGain = this.ctx.createGain();
     boomOsc.type = 'sine';
-    boomOsc.frequency.setValueAtTime(78, now);
-    boomOsc.frequency.exponentialRampToValueAtTime(30, now + 0.3);
+    boomOsc.frequency.setValueAtTime(68, now);
+    boomOsc.frequency.exponentialRampToValueAtTime(26, now + 0.34);
 
     boomGain.gain.setValueAtTime(0.0001, now);
-    boomGain.gain.linearRampToValueAtTime(isOverclocked ? 0.24 : 0.17, now + 0.018);
-    boomGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    boomGain.gain.linearRampToValueAtTime(isOverclocked ? 0.32 : 0.26, now + 0.02);
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
 
     boomOsc.connect(boomGain);
     boomGain.connect(this.preMasterGain);
     boomOsc.start(now);
-    boomOsc.stop(now + 0.34);
+    boomOsc.stop(now + 0.38);
 
-    // Sub-bass brown-noise ignition burst (260 Hz lowpass)
+    // Deep brown-noise afterburner ignition blast (220 -> 85 Hz lowpass)
     const blast = this.ctx.createBufferSource();
     blast.buffer = this.brownNoiseBuffer;
 
     const blastFilter = this.ctx.createBiquadFilter();
     blastFilter.type = 'lowpass';
-    blastFilter.frequency.setValueAtTime(260, now);
-    blastFilter.frequency.exponentialRampToValueAtTime(110, now + 0.3);
+    blastFilter.frequency.setValueAtTime(220, now);
+    blastFilter.frequency.exponentialRampToValueAtTime(85, now + 0.34);
 
     const blastGain = this.ctx.createGain();
     blastGain.gain.setValueAtTime(0.0001, now);
-    blastGain.gain.linearRampToValueAtTime(isOverclocked ? 0.22 : 0.15, now + 0.02);
-    blastGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    blastGain.gain.linearRampToValueAtTime(isOverclocked ? 0.36 : 0.28, now + 0.024);
+    blastGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
 
     blast.connect(blastFilter);
     blastFilter.connect(blastGain);
     blastGain.connect(this.preMasterGain);
     blast.start(now);
-    blast.stop(now + 0.34);
+    blast.stop(now + 0.38);
   }
 
   private triggerOverheatDropoff(now: number): void {
@@ -603,53 +612,5 @@ export class FlightAudioEngine {
       osc.stop(t0 + decayS + 0.02);
       overtone.stop(t0 + decayS + 0.02);
     });
-  }
-
-  private updateAlarms(
-    t: FlightTelemetry,
-    dt: number,
-    now: number,
-  ): void {
-    // GPWS PULL UP check only for rapid low-altitude dives
-    const sinkFps = -t.verticalSpeedFpm / 60;
-    const timeToGroundS = sinkFps > 1 ? t.aglFt / sinkFps : 999;
-    const gpwsPullUp =
-      !t.grounded &&
-      t.verticalSpeedFpm < -1400 &&
-      timeToGroundS < 2.2;
-
-    if (gpwsPullUp) {
-      this.gpwsTimer -= dt;
-      if (this.gpwsTimer <= 0) {
-        this.triggerGpwsBeep(now);
-        this.gpwsTimer = 0.34;
-      }
-    } else {
-      this.gpwsTimer = 0;
-    }
-  }
-
-  private triggerGpwsBeep(now: number): void {
-    if (!this.ctx || !this.preMasterGain) return;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(1320, now);
-    osc.frequency.setValueAtTime(1680, now + 0.075);
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 3200;
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.095, now + 0.005);
-    gain.gain.setValueAtTime(0.095, now + 0.13);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.preMasterGain);
-    osc.start(now);
-    osc.stop(now + 0.18);
   }
 }
