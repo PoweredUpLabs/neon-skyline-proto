@@ -77,3 +77,75 @@ export const STARTING_PAD: Readonly<RooftopPadVolume> = {
   surfaceY: 140,
   headingDeg: 0,
 };
+
+// --- Angle & airspeed envelope limits ---
+export const DEG_TO_RAD = Math.PI / 180;
+export const RAD_TO_DEG = 180 / Math.PI;
+export const MAX_IAS_KTS = 285;
+
+// --- High-altitude barometric density drop-off (1,500 ft -> 3,000 ft ceiling) ---
+export const CEILING_RHO_RATIO = 0.34; // rho(3,000 ft) / rho_0
+export const MIN_RHO_RATIO = 0.08;
+
+// --- Wing geometry & CL(alpha, wingSweep) aerodynamic lookup curve ---
+export const WING_AREA_M2 = 6.2;
+export const CL_ZERO_AOA = 0.18;
+export const CL_LINEAR_LIMIT_DEG = 18;
+export const CL_LINEAR_MAX = 1.56; // linear ramp reaches 1.56 at 18 deg
+export const CL_PEAK_DEG = 19; // peaks in 18-20 deg band
+export const CL_PEAK_MAX = 1.62;
+export const CL_INCIPIENT_STALL_DEG = 20;
+export const STALL_AOA_SIM_DEG = 22; // sharp post-stall drop past 22 deg
+export const STALL_AOA_ARCADE_DEG = 27; // dampened stall onset in ARCADE mode
+export const STALL_REATTACH_SIM_DEG = 14; // post-stall hysteresis recovery AoA
+export const STALL_REATTACH_ARCADE_DEG = 17;
+export const STALL_WARN_AOA_DEG = 17.5;
+export const CL_POST_STALL_SCALE = 0.45;
+export const SWEEP_CL_REDUCTION = 0.35;
+export const FLARE_CL_BONUS = 0.14;
+
+// --- CD(alpha, wingSweep, payloadDrag) drag polar & spikes ---
+export const CD_ZERO_AOA = 0.036;
+export const SWEEP_CD_REDUCTION = 0.35;
+export const CD_PAYLOAD_MAX = 0.018;
+export const CD_ALPHA_QUAD_PER_DEG2 = 0.00042;
+export const CD_BETA_QUAD_PER_DEG2 = 0.00025;
+export const CD_HIGHSPEED_COEFF = 0.041;
+export const CD_HIGHSPEED_ONSET_KTS = 120;
+export const CD_HIGHSPEED_SPAN_KTS = 90;
+export const CD_FLARE_SPIKE = 0.58; // spikes on Ctrl/X wing flare
+export const CD_STALL_SPIKE = 0.65; // spikes when stalled past 22 deg
+export const LATERAL_KEEL_DRAG = 0.85;
+
+// --- Quaternion rotational rates, stability & SIM / ARCADE mode tuning ---
+export const MAX_PITCH_RATE_RAD = 105 * DEG_TO_RAD;
+export const MAX_ROLL_RATE_RAD = 165 * DEG_TO_RAD;
+export const MAX_YAW_RATE_RAD = 75 * DEG_TO_RAD;
+export const POST_STALL_YAW_AUTHORITY = 1.35;
+export const PITCH_RESPONSE_RATE = 7.5;
+export const ROLL_RESPONSE_RATE = 10.5;
+export const YAW_RESPONSE_RATE = 6.5;
+export const WEATHERCOCK_YAW_STABILITY = 2.4;
+export const PITCH_STATIC_STABILITY = 0.85;
+export const STALL_NOSE_DROP_TORQUE = 1.15;
+export const ARCADE_AUTO_LEVEL_ROLL_GAIN = 2.2;
+export const ARCADE_AUTO_LEVEL_PITCH_GAIN = 1.6;
+export const ARCADE_TRIM_PITCH_DEG = 2.0;
+
+// --- 6-state machine & organic / hybrid propulsion baselines ---
+export const TOUCHDOWN_CLEARANCE_M = 0.25;
+export const WING_MORPH_RATE = 5.5;
+export const BOOSTER_SPOOL_RATE = 6.0;
+export const FLAP_CYCLE_HZ = 2.1;
+export const HOVER_FLAP_CYCLE_HZ = 3.1;
+export const FLAP_FORWARD_THRUST_N = 6600;
+export const FLAP_LIFT_PULSE_N = 8400;
+export const HOVER_VERTICAL_THRUST_FACTOR = 1.12;
+export const STAMINA_DRAIN_FLAP_PER_S = 0.11;
+export const STAMINA_DRAIN_HOVER_PER_S = 0.22;
+export const STAMINA_REGEN_GLIDE_PER_S = 0.14;
+export const STAMINA_REGEN_GROUND_PER_S = 0.35;
+export const BOOSTER_COOL_BASE_PER_S = 0.1;
+export const BOOSTER_COOL_AIRFLOW_PER_S = 0.16;
+export const BOOSTER_OVERHEAT_RESET = 0.35;
+
