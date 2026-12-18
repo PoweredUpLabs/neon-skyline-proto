@@ -1,18 +1,17 @@
 import * as THREE from 'three';
 import {
-  BOOSTER_KITS,
   FIXED_DT,
   MAX_FRAME_TIME,
-  MAX_PAYLOAD_KG,
   MAX_PIXEL_RATIO,
   STARTING_PAD,
   ZONE_ORDER,
 } from './constants';
 import { FlightCamera } from './camera';
 import { DragonMesh } from './dragonMesh';
+import { ScaleBusHud } from './hud';
 import { InputController } from './input';
 import { FlightPhysics } from './physics';
-import type { ControlInput, FlightTelemetry, Vec3, ZoneId } from './types';
+import type { BoosterKitId, ControlInput, FlightTelemetry, Vec3, ZoneId } from './types';
 
 function getCanvas(id: string): HTMLCanvasElement {
   const el = document.getElementById(id);
@@ -296,12 +295,11 @@ const physics = new FlightPhysics(STARTING_PAD);
 let zoneOverride: ZoneId | undefined;
 let zoneIndex = 0;
 let circuitActive = false;
-let tuningPanelOpen = false;
-let resetCount = 0;
+let circuitElapsedS = 0;
 let latestInput: ControlInput = input.poll(0);
 let telemetry: FlightTelemetry = physics.getTelemetry();
 
-// Payload adjustment hotkeys ([ / ] or - / = step 0-500 kg payload until Task 3.2 builds H slider UI)
+// Payload adjustment hotkeys ([ / ] or - / = step 0-500 kg payload alongside H panel slider)
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.code === 'BracketLeft' || event.code === 'Minus') {
     physics.setPayloadKg(physics.getPayloadKg() - 50);
@@ -313,6 +311,57 @@ window.addEventListener('keydown', (event: KeyboardEvent) => {
 // --- Dynamic 3D Chase & First-Person Visor Cockpit camera ---
 const flightCamera = new FlightCamera(camera);
 let pendingCameraSnap = false;
+
+function warpToZone(targetZone: ZoneId): void {
+  const idx = ZONE_ORDER.indexOf(targetZone);
+  zoneIndex = idx >= 0 ? idx : 0;
+  zoneOverride = targetZone;
+  const warp = ZONE_WARP_TARGETS[targetZone];
+  physics.warpTo(warp.pos, warp.headingDeg, warp.speedKts, targetZone);
+  telemetry = physics.getTelemetry();
+  dragonMesh.resetTrails();
+  hud.resetEnergyTracker();
+  pendingCameraSnap = true;
+}
+
+function resetToPad(): void {
+  zoneIndex = 0;
+  zoneOverride = undefined;
+  circuitActive = false;
+  circuitElapsedS = 0;
+  physics.reset(STARTING_PAD);
+  telemetry = physics.getTelemetry();
+  dragonMesh.resetTrails();
+  hud.resetEnergyTracker();
+  pendingCameraSnap = true;
+}
+
+// --- 2D Canvas Scale-Bus Telemetry HUD & H-Toggled Debug Tuning Panel ---
+const hud = new ScaleBusHud(hudCtx, {
+  onPayloadChange: (payloadKg: number) => {
+    physics.setPayloadKg(payloadKg);
+    telemetry = physics.getTelemetry();
+  },
+  onSelectBoosterKit: (kitId: BoosterKitId) => {
+    physics.setBoosterKit(kitId);
+    telemetry = physics.getTelemetry();
+  },
+  onWarpZone: (zone: ZoneId) => {
+    warpToZone(zone);
+  },
+  onToggleFlightMode: () => {
+    physics.setFlightMode(physics.getFlightMode() === 'SIM' ? 'ARCADE' : 'SIM');
+    telemetry = physics.getTelemetry();
+  },
+  onToggleCamera: () => {
+    physics.setCameraMode(physics.getCameraMode() === 'CHASE' ? 'VISOR' : 'CHASE');
+    telemetry = physics.getTelemetry();
+    pendingCameraSnap = true;
+  },
+  onReset: () => {
+    resetToPad();
+  },
+});
 
 dragonMesh.update(telemetry, latestInput, physics.getStallStage(), FIXED_DT);
 flightCamera.snap(telemetry);
@@ -343,27 +392,27 @@ function step(dt: number): void {
 
   if (latestInput.toggleCircuit) {
     circuitActive = !circuitActive;
+    circuitElapsedS = 0;
+  }
+  if (circuitActive) {
+    circuitElapsedS += dt;
   }
   if (latestInput.toggleTuningPanel) {
-    tuningPanelOpen = !tuningPanelOpen;
+    hud.toggleTuningPanel();
   }
   if (latestInput.reset) {
-    resetCount += 1;
     zoneIndex = 0;
     zoneOverride = undefined;
     circuitActive = false;
+    circuitElapsedS = 0;
     dragonMesh.resetTrails();
+    hud.resetEnergyTracker();
     pendingCameraSnap = true;
   }
 
   if (latestInput.cycleZoneWarp) {
-    zoneIndex = (zoneIndex + 1) % ZONE_ORDER.length;
-    const targetZone = ZONE_ORDER[zoneIndex] ?? 'CITY';
-    zoneOverride = targetZone;
-    const warp = ZONE_WARP_TARGETS[targetZone];
-    physics.warpTo(warp.pos, warp.headingDeg, warp.speedKts, targetZone);
-    dragonMesh.resetTrails();
-    pendingCameraSnap = true;
+    const nextZone = ZONE_ORDER[(zoneIndex + 1) % ZONE_ORDER.length] ?? 'CITY';
+    warpToZone(nextZone);
   }
 
   telemetry = physics.step(dt, latestInput, {
@@ -375,63 +424,6 @@ function step(dt: number): void {
   const pulse = 1.4 + Math.sin(simTime * 3.5) * 0.8;
   for (let i = 0; i < beaconMaterials.length; i++) {
     beaconMaterials[i]!.emissiveIntensity = pulse;
-  }
-}
-
-function drawHud(): void {
-  const ctx = hudCtx!;
-  const t = telemetry;
-  const kit = BOOSTER_KITS[t.boosterKitId];
-  const ekPct = Math.round(physics.getEkNormalized() * 100);
-  const staminaPct = Math.round(t.stamina * 100);
-  const heatPct = Math.round(t.boosterHeat * 100);
-  const stallStage = physics.getStallStage();
-  const lockoutS = physics.getOverheatLockoutRemainingS();
-
-  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-  ctx.font = '12px monospace';
-  ctx.fillStyle = '#3ad7ff';
-
-  ctx.fillText(
-    `NEON SKYLINE v0.1.0 (v26.12.17b6) · STATE=${t.flightState} · MODE=${t.flightMode} · CAM=${t.cameraMode} · ZONE=${t.zoneId} · PAD=${t.onPadId ?? 'AIRBORNE'}`,
-    12,
-    20,
-  );
-  ctx.fillText(
-    `KIT[${kit.id + 1}] ${kit.name} (TWR ${kit.twr.toFixed(2)}) · IAS=${t.iasKts.toFixed(1)} kts · TAS=${t.tasKts.toFixed(1)} kts · V_STALL=${t.dynamicStallKts.toFixed(1)} kts · ALT=${t.altitudeFt.toFixed(0)} ft (AGL ${t.aglFt.toFixed(0)} ft) · VS=${t.verticalSpeedFpm.toFixed(0)} fpm`,
-    12,
-    38,
-  );
-  ctx.fillText(
-    `AoA=${t.aoaDeg.toFixed(1)}° · BETA=${t.sideslipDeg.toFixed(1)}° · PITCH=${t.pitchDeg.toFixed(1)}° · ROLL=${t.rollDeg.toFixed(1)}° · HDG=${t.headingDeg.toFixed(0)}° · G=${t.gLoad.toFixed(2)}G · PAYLOAD=${t.payloadKg.toFixed(0)}/${MAX_PAYLOAD_KG} kg ([ / ] adjust)`,
-    12,
-    56,
-  );
-
-  const heatLabel = t.boosterOverheated
-    ? `OVERHEAT (${lockoutS.toFixed(1)}s)`
-    : `${heatPct}%`;
-  ctx.fillStyle = t.boosterOverheated ? '#ff4d6d' : '#3ad7ff';
-  ctx.fillText(
-    `STAMINA=${staminaPct}% · HEAT=${heatLabel} · Ek=${ekPct}% (${(t.kineticEnergyJ / 1e6).toFixed(2)} MJ) · SWEEP=${Math.round(t.wingSweep * 100)}% · FLARE=${Math.round(t.wingFlare * 100)}% · CIRCUIT=${circuitActive ? 'ON' : 'OFF'} · TUNING=${tuningPanelOpen ? 'OPEN' : 'CLOSED'} · RESETS=${resetCount}`,
-    12,
-    74,
-  );
-
-  if (stallStage === 2) {
-    ctx.fillStyle = '#ff3b5c';
-    ctx.fillText(
-      'ALERT: STAGE 2 ACTIVE STALL — LOWER NOSE (<12° AoA) OR HOLD [SPACE + CTRL/X] TO ARREST INTO HOVER',
-      12,
-      94,
-    );
-  } else if (stallStage === 1) {
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillText(
-      'CAUTION: STAGE 1 PRE-STALL — HIGH AoA (>18°) OR LOW IAS (<V_STALL + 10 KTS)',
-      12,
-      94,
-    );
   }
 }
 
@@ -450,17 +442,31 @@ function frame(nowMs: number): void {
     accumulator -= FIXED_DT;
   }
 
+  const dtRender = frameTime > 0 ? frameTime : FIXED_DT;
   const stallStage = physics.getStallStage();
-  dragonMesh.update(telemetry, latestInput, stallStage, frameTime > 0 ? frameTime : FIXED_DT);
+  dragonMesh.update(telemetry, latestInput, stallStage, dtRender);
   if (pendingCameraSnap) {
     flightCamera.snap(telemetry);
     pendingCameraSnap = false;
   } else {
-    flightCamera.update(telemetry, stallStage, frameTime > 0 ? frameTime : FIXED_DT);
+    flightCamera.update(telemetry, stallStage, dtRender);
   }
 
   renderer.render(scene, camera);
-  drawHud();
+  hud.render({
+    telemetry,
+    camera,
+    ekNormalized: physics.getEkNormalized(),
+    stallStage,
+    overheatLockoutS: physics.getOverheatLockoutRemainingS(),
+    circuit: {
+      active: circuitActive,
+      elapsedS: circuitElapsedS,
+      currentGate: 0,
+      totalGates: 6,
+    },
+    dt: dtRender,
+  });
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

@@ -1,8 +1,8 @@
 # Handoff State — Neon Skyline Prototype
-- **Release / Build Stamp:** `v0.1.0` (`v26.12.17b6`)
-- **Last Completed Task:** `3.1` — 100% organic articulated fantasy dragon (`src/dragonMesh.ts`) with attachable external harness/armor/twin booster pods (hidden on Kit 0, Tier 1 vs Tier 2 visuals, wingtip trails) & dual Chase/`C` Visor cameras (`src/camera.ts`), wired into `src/main.ts`
-- **Last Passing Commit:** Task 3.1 commit on `main` (`npm run build` clean)
-- **Next Task:** `3.2` (`docs/tasks/3.2.md`) — 2D Canvas Scale-Bus Telemetry HUD (3D-projected FPV, pitch ladder, IAS/Alt tapes, dynamic `V_stall`, AoA, stall alerts, `H` panel + Payload slider)
+- **Release / Build Stamp:** `v0.1.0` (`v26.12.17b7`)
+- **Last Completed Task:** `3.2` — 2D Canvas holographic Scale-Bus Telemetry HUD (`src/hud.ts`: 3D-projected FPV, rotating pitch ladder, 3-tier AoA indexer, scrolling IAS/Alt tapes with dynamic `V_stall` & `Es` arrow, GPWS `PULL UP`, Stage 1/2 stall alerts, bottom resource cluster) + `H`-toggled DOM Tuning Panel (live `0–500 kg` Payload slider, multipliers, quick kit/zone buttons), wired into `src/main.ts`
+- **Last Passing Commit:** Task 3.2 commit on `main` (`npm run build` clean)
+- **Next Task:** `4.1` (`docs/tasks/4.1.md`) — Procedural Zones 1 & 2 (Neon Megalopolis + rooftop landing pads, Countryside + wind-shear) & collision/touchdown
 - **Active Model:** Gemini 4 Neon
-- **Active Controls:** `W/S`+`A/D`+Mouse pitch/roll, `Q/E` yaw, `Space` flap/hover, `Shift` boost, `F` sweep, `Ctrl/X` flare, `C` Chase/Visor cam, `M` mode, `G` circuit, `T` warp, `1/2/3` kit, `[`/`]` payload (`0–500 kg`), `R` reset, `H` tuning, Gamepad/HOTAS
-- **Known Tuning Notes / Blockers:** None. Temporary text HUD in `src/main.ts` (`drawHud`) ready to be replaced by `src/hud.ts` in Task 3.2.
+- **Active Controls:** `W/S`+`A/D`+Mouse pitch/roll, `Q/E` yaw, `Space` flap/hover, `Shift` boost, `F` sweep, `Ctrl/X` flare, `C` Chase/Visor cam, `M` mode, `G` circuit, `T` warp, `1/2/3` kit, `[`/`]` & `H` slider payload (`0–500 kg`), `R` reset, Gamepad/HOTAS
+- **Known Tuning Notes / Blockers:** None. `ScaleBusHud` accepts optional `circuit` status (`elapsedS`, `currentGate`, `totalGates`, `nextGateDistanceM`) ready for Task 4.2.
