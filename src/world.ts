@@ -530,7 +530,7 @@ export class ProceduralWorld {
         kind: 'rooftopPad',
         id: 'city-north-spire-02',
         zone: 'CITY',
-        center: { x: 0, y: 215, z: 240 },
+        center: { x: 115, y: 215, z: 280 },
         halfExtents: { x: 18, y: 1, z: 18 },
         surfaceY: 215,
         headingDeg: 180,
@@ -595,8 +595,8 @@ export class ProceduralWorld {
         const cx = gx * blockStep;
         const cz = gz * blockStep;
 
-        // Leave central launch avenue (x=0, z=-120) clear and skip pad footprints
-        if (Math.abs(cx) < 20 && Math.abs(cz + 120) < 60) continue;
+        // Leave central launch avenue ahead of STARTING_PAD (+Z) clear and skip pad footprints
+        if (Math.abs(cx) < 85 && cz >= -60 && cz <= 280) continue;
         let overlapsPad = false;
         for (const pad of padDefs) {
           if (Math.abs(cx - pad.center.x) < 70 && Math.abs(cz - pad.center.z) < 70) {

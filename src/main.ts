@@ -185,6 +185,11 @@ const hud = new ScaleBusHud(hudCtx, {
   onOpenControls: () => {
     controlsUi.open();
   },
+  onToggleAutoLevel: () => {
+    const next = !physics.isAutoLevelEnabled();
+    physics.setAutoLevel(next);
+    return next;
+  },
 });
 
 dragonMesh.update(telemetry, latestInput, physics.getStallStage(), FIXED_DT);

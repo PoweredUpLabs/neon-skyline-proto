@@ -163,10 +163,10 @@ export class DragonMesh {
       splayX: 1 | -1;
       front: boolean;
     }> = [
-      { x: 1.02, y: 1.24, z: 1.12, scale: 0.96, splayX: 1, front: true },
-      { x: -1.02, y: 1.24, z: 1.12, scale: 0.96, splayX: -1, front: true },
-      { x: 1.00, y: 1.28, z: -1.62, scale: 1.12, splayX: 1, front: false },
-      { x: -1.00, y: 1.28, z: -1.62, scale: 1.12, splayX: -1, front: false },
+      { x: 1.28, y: 1.24, z: 1.25, scale: 0.96, splayX: 1, front: true },
+      { x: -1.28, y: 1.24, z: 1.25, scale: 0.96, splayX: -1, front: true },
+      { x: 0.88, y: 1.28, z: -1.62, scale: 1.12, splayX: 1, front: false },
+      { x: -0.88, y: 1.28, z: -1.62, scale: 1.12, splayX: -1, front: false },
     ];
     for (const spec of legSpecs) {
       const legPivot = new THREE.Group();
@@ -764,12 +764,20 @@ export class DragonMesh {
     // --- 2. Articulated Wing Animation from Telemetry ---
     const isGrounded = telemetry.flightState === 'Grounded';
     const isFlapping =
-      telemetry.flightState === 'FlappingAscent' || telemetry.flightState === 'PostStallHover';
+      telemetry.flightState === 'FlappingAscent' ||
+      telemetry.flightState === 'PostStallHover' ||
+      (telemetry.flightState === 'AfterburnerBoost' && input.flap);
     const isHover = telemetry.flightState === 'PostStallHover';
 
     const stateLerp = 1 - Math.exp(-10 * safeDt);
     this.smoothGroundFold = lerp(this.smoothGroundFold, isGrounded ? 1 : 0, stateLerp);
-    this.smoothSweep = lerp(this.smoothSweep, telemetry.wingSweep, stateLerp);
+    const speedSweep =
+      !isGrounded && !isFlapping ? clamp((telemetry.iasKts - 115) / 145, 0, 0.36) : 0;
+    this.smoothSweep = lerp(
+      this.smoothSweep,
+      Math.max(telemetry.wingSweep, speedSweep),
+      stateLerp,
+    );
     this.smoothFlare = lerp(this.smoothFlare, telemetry.wingFlare, stateLerp);
 
     let targetFlap = 0;
@@ -781,9 +789,9 @@ export class DragonMesh {
       // Outer wing lags behind inner wing for organic avian/draconic whip
       targetOuterLag = Math.sin(phaseRad - 0.85) * amp * 0.85;
     } else if (!isGrounded) {
-      // Gentle glide dihedral + subtle aerodynamic flex
-      targetFlap = 0.14 + Math.sin(this.animTime * 2.2) * 0.025;
-      targetOuterLag = -0.06 + Math.sin(this.animTime * 2.2 - 0.6) * 0.02;
+      // Crisp fixed-wing soaring dihedral + ultra-subtle aero flex
+      targetFlap = 0.08 + Math.sin(this.animTime * 2.0) * 0.008;
+      targetOuterLag = -0.04 + Math.sin(this.animTime * 2.0 - 0.5) * 0.006;
     }
 
     const flapLerp = 1 - Math.exp(-18 * safeDt);
@@ -794,9 +802,11 @@ export class DragonMesh {
     const buffetAmp = stallStage === 2 ? 0.11 : stallStage === 1 ? 0.04 : 0;
     const leftBuffet = buffetAmp * Math.sin(this.animTime * 34 + 0.4);
     const rightBuffet = buffetAmp * Math.sin(this.animTime * 37 + 1.9);
+    const aileronDeflect =
+      !isGrounded && !isFlapping ? clamp(input.roll, -1, 1) * 0.14 : 0;
 
-    this.applyWingPose(this.leftWing, leftBuffet);
-    this.applyWingPose(this.rightWing, rightBuffet);
+    this.applyWingPose(this.leftWing, leftBuffet, aileronDeflect);
+    this.applyWingPose(this.rightWing, rightBuffet, aileronDeflect);
 
     // --- 3. Neck, Head, Tail & Legs Secondary Organic Motion ---
     const yawTurn = clamp(input.yaw * 0.25 + input.roll * 0.18, -0.35, 0.35);
@@ -852,7 +862,7 @@ export class DragonMesh {
     this.updateTrail(this.rightTrail, this.tmpRightTip, trailOpacity, trailColor);
   }
 
-  private applyWingPose(wing: WingRig, buffet: number): void {
+  private applyWingPose(wing: WingRig, buffet: number, aileron = 0): void {
     const s = wing.side;
     const fold = this.smoothGroundFold;
 
@@ -863,12 +873,16 @@ export class DragonMesh {
     const flareSweepForward = this.smoothFlare * 0.24;
 
     // Inner wing shoulder rotation
-    const innerRoll = (this.smoothFlap * (1 - fold) + fold * -0.45 + buffet) * s;
+    const innerRoll =
+      (this.smoothFlap * (1 - fold) + fold * -0.45 + buffet) * s +
+      aileron * (1 - fold);
     const innerYaw = (-sweepYaw + flareSweepForward) * s;
     wing.shoulderPivot.rotation.set(flarePitch, innerYaw, innerRoll);
 
     // Outer wing elbow whip + fold
-    const outerRoll = (this.smoothOuterLag * (1 - fold) + fold * -0.85 + buffet * 1.4) * s;
+    const outerRoll =
+      (this.smoothOuterLag * (1 - fold) + fold * -0.85 + buffet * 1.4) * s +
+      aileron * 0.6 * (1 - fold);
     const outerYaw = (-this.smoothSweep * 0.32 - fold * 0.55) * s;
     wing.elbowPivot.rotation.set(flarePitch * 0.35, outerYaw, outerRoll);
   }

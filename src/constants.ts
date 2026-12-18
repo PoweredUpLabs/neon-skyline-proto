@@ -88,8 +88,8 @@ export const CEILING_RHO_RATIO = 0.34; // rho(3,000 ft) / rho_0
 export const MIN_RHO_RATIO = 0.08;
 
 // --- Wing geometry & CL(alpha, wingSweep) aerodynamic lookup curve ---
-export const WING_AREA_M2 = 12.5;
-export const CL_ZERO_AOA = 0.42;
+export const WING_AREA_M2 = 16.5;
+export const CL_ZERO_AOA = 0.54;
 export const CL_LINEAR_LIMIT_DEG = 18;
 export const CL_LINEAR_MAX = 1.70; // linear ramp reaches 1.70 at 18 deg
 export const CL_PEAK_DEG = 19; // peaks in 18-20 deg band
@@ -105,17 +105,17 @@ export const SWEEP_CL_REDUCTION = 0.35;
 export const FLARE_CL_BONUS = 0.14;
 
 // --- CD(alpha, wingSweep, payloadDrag) drag polar & spikes ---
-export const CD_ZERO_AOA = 0.011;
+export const CD_ZERO_AOA = 0.0095;
 export const SWEEP_CD_REDUCTION = 0.35;
 export const CD_PAYLOAD_MAX = 0.018;
 export const CD_ALPHA_QUAD_PER_DEG2 = 0.00022;
 export const CD_BETA_QUAD_PER_DEG2 = 0.00025;
-export const CD_HIGHSPEED_COEFF = 0.015;
+export const CD_HIGHSPEED_COEFF = 0.0115;
 export const CD_HIGHSPEED_ONSET_KTS = 165;
 export const CD_HIGHSPEED_SPAN_KTS = 90;
 export const CD_FLARE_SPIKE = 0.58; // spikes on Ctrl/X wing flare
 export const CD_STALL_SPIKE = 0.65; // spikes when stalled past 22 deg
-export const LATERAL_KEEL_DRAG = 0.85;
+export const LATERAL_KEEL_DRAG = 1.15;
 
 // --- Quaternion rotational rates, stability & SIM / ARCADE mode tuning ---
 export const MAX_PITCH_RATE_RAD = 105 * DEG_TO_RAD;
@@ -139,7 +139,7 @@ export const BOOSTER_SPOOL_RATE = 14.0;
 export const FLAP_CYCLE_HZ = 2.4;
 export const HOVER_FLAP_CYCLE_HZ = 3.1;
 export const FLAP_FORWARD_THRUST_N = 13500;
-export const FLAP_LIFT_PULSE_N = 18500;
+export const FLAP_LIFT_PULSE_N = 22000;
 export const HOVER_VERTICAL_THRUST_FACTOR = 1.45;
 export const STAMINA_DRAIN_FLAP_PER_S = 0.045;
 export const STAMINA_DRAIN_HOVER_PER_S = 0.085;

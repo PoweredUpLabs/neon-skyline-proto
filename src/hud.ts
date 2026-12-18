@@ -33,6 +33,7 @@ export interface HudCallbacks {
   onReset: () => void;
   onTuningChange?: (tuning: HudTuningMultipliers) => void;
   onOpenControls?: () => void;
+  onToggleAutoLevel?: () => boolean;
 }
 
 export interface HudRenderContext {
@@ -89,6 +90,7 @@ export class ScaleBusHud {
   private readonly kitButtons = new Map<BoosterKitId, HTMLButtonElement>();
   private readonly zoneButtons = new Map<ZoneId, HTMLButtonElement>();
   private readonly modeBtn: HTMLButtonElement;
+  private readonly autoLevelBtn: HTMLButtonElement;
 
   private tuningVisible = false;
   private readonly tuning: HudTuningMultipliers = { gravity: 1.0, lift: 1.0, drag: 1.0 };
@@ -249,6 +251,19 @@ export class ScaleBusHud {
     utilRow.appendChild(resetBtn);
     this.panelEl.appendChild(utilRow);
 
+    this.autoLevelBtn = this.makeSmallButton('AUTO-LEVEL: OFF', () => {
+      const enabled = this.callbacks.onToggleAutoLevel?.() ?? false;
+      this.autoLevelBtn.textContent = enabled ? 'AUTO-LEVEL: ON' : 'AUTO-LEVEL: OFF';
+      this.autoLevelBtn.style.borderColor = enabled
+        ? CYAN
+        : 'rgba(56, 232, 255, 0.35)';
+      this.autoLevelBtn.style.color = enabled ? CYAN : '#d8f6ff';
+    });
+    this.autoLevelBtn.id = 'tuning-autolevel-btn';
+    this.autoLevelBtn.style.width = '100%';
+    this.autoLevelBtn.style.marginTop = '6px';
+    this.panelEl.appendChild(this.autoLevelBtn);
+
     const remapBtn = this.makeSmallButton('CONTROLS / REMAP [K]', () => {
       this.callbacks.onOpenControls?.();
     });
@@ -290,7 +305,7 @@ export class ScaleBusHud {
   }
 
   public render(rc: HudRenderContext): void {
-    const { telemetry: t, camera, ekNormalized, stallStage, overheatLockoutS, circuit, dt } = rc;
+    const { telemetry: t, camera, ekNormalized, overheatLockoutS, circuit, dt } = rc;
     const safeDt = Math.max(1 / 240, Math.min(dt, 0.1));
     this.hudTime += safeDt;
 
@@ -322,57 +337,26 @@ export class ScaleBusHud {
     ctx.clearRect(0, 0, w, h);
     ctx.save();
 
-    // 1. Stall Vignette Overlay (Stage 1 amber / Stage 2 pulsing crimson)
-    if (stallStage !== 0) {
-      this.drawStallVignette(ctx, w, h, stallStage);
-    }
-
-    // 2. Top Heading Compass Tape & Compact Header
+    // 1. Top Heading Compass Tape & Compact Header
     this.drawHeadingTape(ctx, cx, t);
 
-    // 3. Center Pitch Ladder, Artificial Horizon, 3D-Projected FPV & AoA Indexer
+    // 2. Center Pitch Ladder, Artificial Horizon, 3D-Projected FPV & AoA Indexer
     this.drawCenterReticle(ctx, w, h, cx, cy, t, camera);
 
-    // 4. Left Vertical Tape: IAS (kts) with dynamic V_stall / cyan / magenta bands + Es arrow
+    // 3. Left Vertical Tape: IAS (kts) with dynamic V_stall / cyan / magenta bands + Es arrow
     const tapeOffset = Math.min(280, Math.max(165, w * 0.24));
     this.drawIasTape(ctx, cx - tapeOffset, cy, t);
 
-    // 5. Right Vertical Tape: Altimeter (ASL/AGL ft) + VSI (fpm)
+    // 4. Right Vertical Tape: Altimeter (ASL/AGL ft) + VSI (fpm)
     this.drawAltTape(ctx, cx + tapeOffset, cy, t);
 
-    // 6. Alerts: GPWS PULL UP & Stage 1 / Stage 2 Stall Banner
-    this.drawAlerts(ctx, cx, cy, t, stallStage);
+    // 5. Alerts: GPWS PULL UP (rapid low-altitude dive only)
+    this.drawAlerts(ctx, cx, cy, t);
 
-    // 7. Bottom Telemetry Cluster: Stamina, Heat/OVERHEAT, Ek, State, Mode, Cam, Kit, Payload, Circuit
+    // 6. Bottom Telemetry Cluster: Stamina, Heat/OVERHEAT, Ek, State, Mode, Cam, Kit, Payload, Circuit
     this.drawBottomCluster(ctx, w, h, t, ekNormalized, overheatLockoutS, circuit);
 
     ctx.restore();
-  }
-
-  private drawStallVignette(
-    ctx: CanvasRenderingContext2D,
-    w: number,
-    h: number,
-    stallStage: 1 | 2,
-  ): void {
-    const pulse = stallStage === 2 ? 0.55 + Math.sin(this.hudTime * 14) * 0.35 : 0.38 + Math.sin(this.hudTime * 6) * 0.15;
-    const grad = ctx.createRadialGradient(
-      w * 0.5,
-      h * 0.5,
-      Math.min(w, h) * 0.28,
-      w * 0.5,
-      h * 0.5,
-      Math.max(w, h) * 0.72,
-    );
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(
-      1,
-      stallStage === 2
-        ? `rgba(255, 36, 72, ${(pulse * 0.42).toFixed(3)})`
-        : `rgba(251, 191, 36, ${(pulse * 0.26).toFixed(3)})`,
-    );
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
   }
 
   private drawHeadingTape(ctx: CanvasRenderingContext2D, cx: number, t: FlightTelemetry): void {
@@ -855,17 +839,16 @@ export class ScaleBusHud {
     cx: number,
     cy: number,
     t: FlightTelemetry,
-    stallStage: StallStage,
   ): void {
     const flash = Math.sin(this.hudTime * 14) > 0;
 
-    // GPWS PULL UP alert: rapid descent with insufficient flare height
+    // GPWS PULL UP alert: rapid low-altitude dive only
     const sinkFps = -t.verticalSpeedFpm / 60;
     const timeToGroundS = sinkFps > 1 ? t.aglFt / sinkFps : 999;
     const gpwsPullUp =
       !t.grounded &&
-      t.verticalSpeedFpm < -650 &&
-      (timeToGroundS < 3.2 || (t.aglFt < 120 && t.verticalSpeedFpm < -950));
+      t.verticalSpeedFpm < -1400 &&
+      timeToGroundS < 2.2;
 
     if (gpwsPullUp && flash) {
       ctx.save();
@@ -880,41 +863,6 @@ export class ScaleBusHud {
       ctx.font = 'bold 14px monospace';
       ctx.textAlign = 'center';
       ctx.fillText('▲ PULL UP ▲', cx, boxY + 19);
-      ctx.restore();
-    }
-
-    // Stage 2 Active Stall vs Stage 1 Pre-Stall banner
-    if (stallStage === 2) {
-      ctx.save();
-      const boxW = 320;
-      const boxY = cy + 96;
-      ctx.fillStyle = flash ? 'rgba(200, 20, 48, 0.9)' : 'rgba(120, 12, 28, 0.72)';
-      ctx.strokeStyle = CRIMSON;
-      ctx.lineWidth = 2;
-      ctx.fillRect(cx - boxW * 0.5, boxY, boxW, 38);
-      ctx.strokeRect(cx - boxW * 0.5, boxY, boxW, 38);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 13px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('STALL // WING SEPARATION', cx, boxY + 16);
-      ctx.font = '10px monospace';
-      ctx.fillStyle = '#ffd6de';
-      ctx.fillText('NOSE DOWN (<12° AoA) OR HOLD [SPACE + CTRL/X]', cx, boxY + 31);
-      ctx.restore();
-    } else if (stallStage === 1) {
-      ctx.save();
-      const boxW = 240;
-      const boxY = cy + 102;
-      ctx.fillStyle = 'rgba(92, 62, 10, 0.76)';
-      ctx.strokeStyle = AMBER;
-      ctx.lineWidth = 1.4;
-      ctx.fillRect(cx - boxW * 0.5, boxY, boxW, 22);
-      ctx.strokeRect(cx - boxW * 0.5, boxY, boxW, 22);
-      ctx.fillStyle = AMBER;
-      ctx.font = 'bold 11px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('CAUTION // PRE-STALL', cx, boxY + 15);
       ctx.restore();
     }
   }
