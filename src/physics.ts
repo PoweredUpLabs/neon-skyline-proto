@@ -39,7 +39,6 @@ import {
   FT_TO_M,
   GRAVITY_MPS2,
   HOVER_FLAP_CYCLE_HZ,
-  HOVER_VERTICAL_THRUST_FACTOR,
   KTS_TO_MPS,
   LATERAL_KEEL_DRAG,
   M_TO_FT,
@@ -61,8 +60,6 @@ import {
   STALL_AOA_ARCADE_DEG,
   STALL_AOA_SIM_DEG,
   STALL_NOSE_DROP_TORQUE,
-  STALL_REATTACH_ARCADE_DEG,
-  STALL_REATTACH_SIM_DEG,
   STALL_WARN_AOA_DEG,
   STAMINA_DRAIN_FLAP_PER_S,
   STAMINA_DRAIN_HOVER_PER_S,
@@ -91,6 +88,8 @@ import type {
   ZoneId,
 } from './types';
 
+export type StallStage = 0 | 1 | 2;
+
 export interface PhysicsEnvironment {
   /** Ambient wind + updraft velocity at the dragon's position in world space (m/s). */
   windVelocityMps?: Vec3;
@@ -98,7 +97,7 @@ export interface PhysicsEnvironment {
   groundHeightM?: number;
   /** Explicit biome zone override; inferred spatially or from active volumes if omitted. */
   zoneId?: ZoneId;
-  /** Optional world volumes (rooftop pads, solid AABBs, thermals, wind-shear zones). */
+  /** Optional world volumes (rooftop pads, solid AABBs, thermals, wind-shear zones, race gates). */
   volumes?: readonly WorldVolume[];
 }
 
@@ -109,6 +108,7 @@ interface ResolvedEnvSample {
   windX: number;
   windY: number;
   windZ: number;
+  inUpdraft: boolean;
 }
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -120,8 +120,35 @@ const LOCAL_RIGHT = new THREE.Vector3(-1, 0, 0);
 const BAROMETRIC_DECAY_K = -Math.log(CEILING_RHO_RATIO);
 const CL_LINEAR_SLOPE = (CL_LINEAR_MAX - CL_ZERO_AOA) / CL_LINEAR_LIMIT_DEG;
 
+// --- Task 2.2 hybrid propulsion, Ek, thermal lockout & multi-stage stall parameters ---
+const SPEED_REGIME_LOW_KTS = 45; // < 45 kts: flaps 75-85% lift, idle micro-pulses 10-30%
+const SPEED_REGIME_GLIDE_KTS = 90; // 45-90 kts: aerodynamic glide takeover
+const SPEED_REGIME_RIGID_KTS = 140; // > 140 kts: rigid swept lifting body, 0 stamina drain, 100% axial boost
+const IDLE_MICROPULSE_HZ = 1.05;
+
+const BOOSTER_OVERHEAT_LOCKOUT_S = 3.0; // 100% heat triggers 3s OVERHEAT lockout
+const BOOSTER_COOL_DIVE_PER_S = 0.24;
+const BOOSTER_COOL_UPDRAFT_PER_S = 0.22;
+
+const STALL_STAGE1_AOA_DEG = 18; // Stage 1 Pre-Stall: |alpha| > 18 deg or V_ias < V_stall + 10 kts
+const STALL_STAGE1_MARGIN_KTS = 10;
+const STALL_RECOVERY_AOA_SIM_DEG = 12; // Nose-down recovery threshold: |alpha| < 12 deg
+const STALL_RECOVERY_AOA_ARCADE_DEG = 15;
+const STALL_WING_ROCK_FREQ_RAD = 6.8;
+const STALL_WING_ROCK_AMP_SIM = 0.62;
+const STALL_WING_ROCK_AMP_ARCADE = 0.22;
+
+const EK_MIN_REF_KTS = 45;
+const EK_MAX_REF_KTS = 240;
+const EK_BLEED_AOA_DEG = 18; // > 18 deg AoA bleeds Ek rapidly
+
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 function moveTowards(current: number, target: number, maxDelta: number): number {
@@ -170,26 +197,22 @@ export function evaluateCL(
   let cl: number;
 
   if (clampedAlpha >= -14 && clampedAlpha <= CL_LINEAR_LIMIT_DEG) {
-    // Linear ramp to 18 deg
     cl = CL_ZERO_AOA + CL_LINEAR_SLOPE * clampedAlpha;
   } else if (
     clampedAlpha > CL_LINEAR_LIMIT_DEG &&
     clampedAlpha <= CL_INCIPIENT_STALL_DEG
   ) {
-    // Parabolic crest peaking at 18-20 deg (max 1.62 at 19 deg)
     const d = clampedAlpha - CL_PEAK_DEG;
     cl = CL_PEAK_MAX - (CL_PEAK_MAX - CL_LINEAR_MAX) * d * d;
   } else if (
     clampedAlpha > CL_INCIPIENT_STALL_DEG &&
     clampedAlpha <= stallOnsetDeg
   ) {
-    // Pre-stall roll-off up to critical stall angle (22 deg SIM / 27 deg ARCADE)
     const t =
       (clampedAlpha - CL_INCIPIENT_STALL_DEG) /
       Math.max(0.5, stallOnsetDeg - CL_INCIPIENT_STALL_DEG);
     cl = CL_LINEAR_MAX - 0.14 * t * t;
   } else if (clampedAlpha > stallOnsetDeg) {
-    // Sharp drop past 22 deg into flat-plate post-stall regime
     const dropSpan = flightMode === 'ARCADE' ? 9.0 : 4.5;
     const dropT = clamp((clampedAlpha - stallOnsetDeg) / dropSpan, 0, 1);
     const preDropCl = CL_LINEAR_MAX - 0.14;
@@ -199,7 +222,6 @@ export function evaluateCL(
     const smoothDrop = dropT * dropT * (3 - 2 * dropT);
     cl = preDropCl * (1 - smoothDrop) + flatPlateCl * smoothDrop;
   } else {
-    // Negative AoA stall region (< -14 deg)
     const negLinearAt14 = CL_ZERO_AOA - 14 * CL_LINEAR_SLOPE;
     if (clampedAlpha >= -stallOnsetDeg) {
       const t = (-14 - clampedAlpha) / Math.max(1, stallOnsetDeg - 14);
@@ -211,7 +233,6 @@ export function evaluateCL(
     }
   }
 
-  // Post-stall hysteresis: separated airflow stays on degraded lift branch until AoA unloads
   if (flowSeparated && Math.abs(clampedAlpha) <= stallOnsetDeg) {
     const hysteresisScale =
       flightMode === 'ARCADE' ? 0.74 : CL_POST_STALL_SCALE;
@@ -220,13 +241,13 @@ export function evaluateCL(
     cl += FLARE_CL_BONUS * clamp(wingFlare, 0, 1) * (1 - clamp(wingSweep, 0, 1));
   }
 
-  // Wing sweep trades lift capacity for reduced dive drag
   cl *= 1 - SWEEP_CL_REDUCTION * clamp(wingSweep, 0, 1);
 
-  // Calibrate effective max lift across kit pod interference so 1G V_stall matches kit baseStallKts
   const refStall = BOOSTER_KITS[0].baseStallKts;
   const kitLiftScale =
-    kitBaseStallKts > 0 ? (refStall * refStall) / (kitBaseStallKts * kitBaseStallKts) : 1;
+    kitBaseStallKts > 0
+      ? (refStall * refStall) / (kitBaseStallKts * kitBaseStallKts)
+      : 1;
 
   return cl * kitLiftScale;
 }
@@ -234,7 +255,7 @@ export function evaluateCL(
 /**
  * Drag coefficient lookup curve CD(alpha, wingSweep, payloadDrag):
  * - Rises quadratically with AoA (and sideslip)
- * - Drops profile drag during wing sweep (F)
+ * - Drops profile drag during wing sweep (F) to build dive Ek
  * - Spikes sharply on wing flare airbrake (Ctrl/X) or aerodynamic stall
  */
 export function evaluateCD(
@@ -253,18 +274,22 @@ export function evaluateCD(
   const clampedAlpha = clamp(alphaDeg, -90, 90);
   const clampedBeta = clamp(betaDeg, -90, 90);
 
+  // Payload mass increases parasitic profile drag up to +0.024 at 500 kg
   const cdProfile =
-    CD_ZERO_AOA * (1 - SWEEP_CD_REDUCTION * sweep) + CD_PAYLOAD_MAX * payload;
+    CD_ZERO_AOA * (1 - SWEEP_CD_REDUCTION * sweep) +
+    (CD_PAYLOAD_MAX + 0.006) * payload;
+  const sweepAreaFactor = 1 - 0.82 * sweep;
   const cdInduced =
-    CD_ALPHA_QUAD_PER_DEG2 * clampedAlpha * clampedAlpha +
-    CD_BETA_QUAD_PER_DEG2 * clampedBeta * clampedBeta;
+    (CD_ALPHA_QUAD_PER_DEG2 * clampedAlpha * clampedAlpha +
+      CD_BETA_QUAD_PER_DEG2 * clampedBeta * clampedBeta) *
+    sweepAreaFactor;
   const cdFlare = CD_FLARE_SPIKE * flare;
 
   let cdStall = 0;
   if (flowSeparated || Math.abs(clampedAlpha) > STALL_AOA_SIM_DEG) {
     const excess = clamp((Math.abs(clampedAlpha) - 18) / 24, 0.25, 1.35);
     const sinAlpha = Math.sin(clampedAlpha * DEG_TO_RAD);
-    cdStall = CD_STALL_SPIKE * excess + 0.55 * sinAlpha * sinAlpha;
+    cdStall = (CD_STALL_SPIKE * excess + 0.55 * sinAlpha * sinAlpha) * sweepAreaFactor;
   }
 
   let cdHighSpeed = 0;
@@ -308,10 +333,13 @@ export class FlightPhysics {
   private stamina = 1;
   private boosterHeat = 0;
   private boosterOverheated = false;
+  private overheatLockoutTimerS = 0;
   private boosterThrottle = 0;
   private wingSweep = 0;
   private wingFlare = 0;
   private flapPhase = 0;
+  private ekNormalized = 0;
+  private stallStage: StallStage = 0;
 
   private grounded = true;
   private onPadId: string | null = null;
@@ -320,6 +348,7 @@ export class FlightPhysics {
   private lastValidHeadingDeg = 0;
   private simTimeS = 0;
   private accumulator = 0;
+  private lastVentedGateId: string | null = null;
 
   // Reusable scratch math objects (zero per-tick heap allocations)
   private readonly tmpQInv = new THREE.Quaternion();
@@ -342,6 +371,7 @@ export class FlightPhysics {
     windX: 0,
     windY: 0,
     windZ: 0,
+    inUpdraft: false,
   };
 
   private readonly telemetry: FlightTelemetry;
@@ -411,10 +441,13 @@ export class FlightPhysics {
     this.stamina = 1;
     this.boosterHeat = 0;
     this.boosterOverheated = false;
+    this.overheatLockoutTimerS = 0;
     this.boosterThrottle = 0;
     this.wingSweep = 0;
     this.wingFlare = 0;
     this.flapPhase = 0;
+    this.ekNormalized = 0;
+    this.stallStage = 0;
 
     this.grounded = true;
     this.onPadId = pad.id;
@@ -422,6 +455,7 @@ export class FlightPhysics {
     this.smoothedGLoad = 1;
     this.lastValidHeadingDeg = wrapDegrees360(pad.headingDeg);
     this.accumulator = 0;
+    this.lastVentedGateId = null;
 
     this.envSample.surfaceY = pad.surfaceY;
     this.envSample.padId = pad.id;
@@ -429,6 +463,7 @@ export class FlightPhysics {
     this.envSample.windX = 0;
     this.envSample.windY = 0;
     this.envSample.windZ = 0;
+    this.envSample.inUpdraft = false;
 
     this.syncTelemetry(0, 0, 0, 0);
   }
@@ -459,6 +494,7 @@ export class FlightPhysics {
     this.smoothedGLoad = 1;
     this.lastValidHeadingDeg = wrapDegrees360(headingDeg);
     this.accumulator = 0;
+    this.ekNormalized = this.computeSpeedEkRatio(initialSpeedKts);
 
     const rho = computeAirDensity(this.position.y * M_TO_FT);
     const iasKts = clamp(
@@ -511,9 +547,24 @@ export class FlightPhysics {
     return this.cameraMode;
   }
 
+  public getEkNormalized(): number {
+    return this.ekNormalized;
+  }
+
+  public getStallStage(): StallStage {
+    return this.stallStage;
+  }
+
+  public getOverheatLockoutRemainingS(): number {
+    return this.overheatLockoutTimerS;
+  }
+
   public ventBoosterHeat(fraction: number): void {
     this.boosterHeat = clamp(this.boosterHeat - clamp(fraction, 0, 1), 0, 1);
-    if (this.boosterHeat <= BOOSTER_OVERHEAT_RESET) {
+    if (
+      this.boosterHeat <= BOOSTER_OVERHEAT_RESET &&
+      this.overheatLockoutTimerS <= 0
+    ) {
       this.boosterOverheated = false;
     }
     this.telemetry.boosterHeat = this.boosterHeat;
@@ -581,17 +632,25 @@ export class FlightPhysics {
       }
     }
 
+    // Advance 3s OVERHEAT lockout timer if active
+    if (this.boosterOverheated && this.overheatLockoutTimerS > 0) {
+      this.overheatLockoutTimerS = Math.max(0, this.overheatLockoutTimerS - dt);
+      if (this.overheatLockoutTimerS <= 0 && this.boosterHeat < 0.85) {
+        this.boosterOverheated = false;
+      }
+    }
+
+    const payloadNorm = this.payloadKg / MAX_PAYLOAD_KG;
     const totalMassKg = BASE_MASS_KG + this.payloadKg;
     const weightN = totalMassKg * GRAVITY_MPS2;
     const kit = BOOSTER_KITS[this.boosterKitId];
     const dynamicStallKts = this.computeDynamicStallKts();
     const massInertiaScale = BASE_MASS_KG / totalMassKg;
 
-    // 2. Sample environment (pads, terrain, thermals, wind-shear, zone)
+    // 2. Sample environment (pads, terrain, thermals, wind-shear, race gates, zone)
     this.sampleEnvironment(env);
     this.zoneId = this.envSample.zoneId;
 
-    // Check if rolled off pad edge while previously grounded
     if (
       this.grounded &&
       this.position.y > this.envSample.surfaceY + TOUCHDOWN_CLEARANCE_M
@@ -622,10 +681,17 @@ export class FlightPhysics {
     const tasKts = airSpeedMps * MPS_TO_KTS;
     const iasKts = clamp(airSpeedMps * sqrtRhoRatio * MPS_TO_KTS, 0, MAX_IAS_KTS);
 
+    // Above 140 kts wings form a rigid swept lifting body
+    const rigidBodyBlend = smoothstep(125, SPEED_REGIME_RIGID_KTS, iasKts);
+    const effectiveWingSweep = clamp(
+      Math.max(this.wingSweep, 0.24 * rigidBodyBlend),
+      0,
+      1,
+    );
+
     this.tmpQInv.copy(this.orientation).invert();
     this.tmpVLocal.copy(this.tmpVAir).applyQuaternion(this.tmpQInv);
 
-    // Smoothly fade angle readout below 0.25 m/s standstill to prevent zero-vector atan2 noise
     const angleBlend = clamp((airSpeedMps - 0.15) / 0.85, 0, 1);
     const rawAoaDeg =
       airSpeedMps > 0.05
@@ -640,30 +706,29 @@ export class FlightPhysics {
 
     const currentAttitude = this.computeAttitudeAngles();
 
-    // 5. Post-stall hysteresis state update
+    // 5. Multi-stage stall & post-stall hysteresis (nose-down recovery at |alpha| < 12 deg)
     const stallOnsetDeg =
       this.flightMode === 'ARCADE' ? STALL_AOA_ARCADE_DEG : STALL_AOA_SIM_DEG;
-    const stallReattachDeg =
+    const stallRecoveryDeg =
       this.flightMode === 'ARCADE'
-        ? STALL_REATTACH_ARCADE_DEG
-        : STALL_REATTACH_SIM_DEG;
+        ? STALL_RECOVERY_AOA_ARCADE_DEG
+        : STALL_RECOVERY_AOA_SIM_DEG;
 
-    if (this.grounded) {
+    if (this.grounded || (this.wingSweep > 0.35 && aoaDeg < 0)) {
       this.flowSeparated = false;
     } else if (Math.abs(aoaDeg) > stallOnsetDeg && airSpeedMps > 3.0) {
       this.flowSeparated = true;
-    } else if (
-      this.flowSeparated &&
-      Math.abs(aoaDeg) < stallReattachDeg &&
-      iasKts >= dynamicStallKts * 0.9
-    ) {
+    } else if (this.flowSeparated && Math.abs(aoaDeg) < stallRecoveryDeg) {
+      // Aerodynamic nose-down recovery: |alpha| < 12 deg reattaches laminar boundary layer
       this.flowSeparated = false;
     }
 
     // 6. Propulsion availability & 6-State Machine resolution
-    const flapTriggered =
+    // Note: at 0% Stamina, flap lift drops 50% rather than locking out completely;
+    // above 140 kts wings lock into a rigid swept lifting body with zero flapping/stamina drain.
+    const flapRequested =
       (consumeEdgeHotkeys && input.flapJustPressed) || input.flap;
-    const canFlap = this.stamina > 0.01 && flapTriggered;
+    const canFlap = flapRequested && iasKts <= SPEED_REGIME_RIGID_KTS;
     const canBoost =
       this.boosterKitId !== 0 && !this.boosterOverheated && input.boost;
 
@@ -673,6 +738,8 @@ export class FlightPhysics {
       input,
       iasKts,
       dynamicStallKts,
+      aoaDeg,
+      stallOnsetDeg,
       currentAttitude.pitchDeg,
     );
 
@@ -690,38 +757,95 @@ export class FlightPhysics {
     );
     this.updateBasisVectors();
 
-    // 8. 3D Forces (Aerodynamics + Wingbeats / Hover + Nose-Vector Boosters + Gravity)
+    // 8. 3D Forces (Aerodynamics + Dive-to-Climb Ek + Hybrid Flap/Hover + Nose-Vector Boosters)
     this.tmpForceNonGrav.set(0, 0, 0);
 
-    // 8a. Aerodynamic Lift, Drag & Lateral Keel Stability
-    const isActiveWingbeat =
+    const isHovering = this.flightState === 'PostStallHover';
+    const isHybridFlapping =
       this.flightState === 'FlappingAscent' ||
-      this.flightState === 'PostStallHover';
-    if (isActiveWingbeat) {
+      (this.flightState === 'AfterburnerBoost' && canFlap && !isHovering);
+
+    if (isHovering || isHybridFlapping) {
       this.flowSeparated = false;
     }
 
+    // 8a. Dive-to-Climb Kinetic Energy (Ek, 0-100%) reservoir update
+    const speedEk = this.computeSpeedEkRatio(tasKts);
+    const isDiving =
+      !this.grounded &&
+      (this.velocity.y < -2.0 ||
+        (currentAttitude.pitchDeg < -12 && this.wingSweep > 0.25));
+    const isOverPullBleed =
+      aoaDeg > EK_BLEED_AOA_DEG ||
+      (this.wingSweep < 0.25 && Math.abs(aoaDeg) > EK_BLEED_AOA_DEG);
+
+    if (this.grounded) {
+      this.ekNormalized = 0;
+    } else if (isDiving) {
+      // Tucking wings (F) in dive reduces drag and builds Ek charge faster
+      const diveDepthFactor = clamp(-this.velocity.y / 38, 0, 0.35);
+      const diveChargeTarget = clamp(
+        speedEk * (1 + 0.3 * this.wingSweep) +
+          (0.16 + diveDepthFactor) * this.wingSweep,
+        0,
+        1,
+      );
+      this.ekNormalized = moveTowards(
+        this.ekNormalized,
+        Math.max(this.ekNormalized, diveChargeTarget),
+        (0.55 + 0.55 * this.wingSweep) * dt,
+      );
+    } else if (isOverPullBleed) {
+      // Over-pulling > 18 deg AoA rapidly bleeds Ek via vortex shedding
+      const bleedSeverity = clamp((Math.abs(aoaDeg) - EK_BLEED_AOA_DEG) / 10, 0.2, 1.5);
+      this.ekNormalized = clamp(
+        Math.min(this.ekNormalized, speedEk) - 0.52 * bleedSeverity * dt,
+        0,
+        1,
+      );
+    } else {
+      // Smoothly track speed kinetic ratio during cruise / zoom climb discharge
+      this.ekNormalized = moveTowards(this.ekNormalized, speedEk, 0.32 * dt);
+    }
+
+    // Zoom-climb efficiency window: pulling up at 10-15 deg AoA converts Ek into climb (zero Stamina)
+    let zoomWindowEfficiency = 0;
+    if (
+      !this.grounded &&
+      this.ekNormalized > 0.08 &&
+      aoaDeg >= 8 &&
+      aoaDeg <= 17
+    ) {
+      // Peaks across 10-15 deg AoA
+      if (aoaDeg >= 10 && aoaDeg <= 15) {
+        zoomWindowEfficiency = 1;
+      } else if (aoaDeg < 10) {
+        zoomWindowEfficiency = (aoaDeg - 8) / 2;
+      } else {
+        zoomWindowEfficiency = (17 - aoaDeg) / 2;
+      }
+    }
+
+    // 8b. Aerodynamic Lift, Drag, Ek Zoom-Climb Conversion & Lateral Keel Stability
     if (!this.grounded && airSpeedMps > 0.1) {
       const qBar = 0.5 * rho * airSpeedMps * airSpeedMps;
-      const payloadNorm = this.payloadKg / MAX_PAYLOAD_KG;
-      // Active wingbeats pronate/supinate dynamically into the stroke to prevent negative-AoA separation
-      const effectiveWingAoa =
-        this.flightState === 'FlappingAscent'
-          ? clamp(aoaDeg, 2, 16)
-          : this.flightState === 'PostStallHover'
-            ? clamp(aoaDeg, 0, 14)
-            : aoaDeg;
+      const effectiveWingAoa = isHybridFlapping
+        ? clamp(aoaDeg, 2, 16)
+        : isHovering
+          ? clamp(aoaDeg, 0, 14)
+          : aoaDeg;
+
       const cl = evaluateCL(
         effectiveWingAoa,
-        this.wingSweep,
+        effectiveWingSweep,
         this.wingFlare,
         this.flowSeparated,
         this.flightMode,
         kit.baseStallKts,
       );
-      const cd = evaluateCD(
+      let cd = evaluateCD(
         effectiveWingAoa,
-        this.wingSweep,
+        effectiveWingSweep,
         payloadNorm,
         this.wingFlare,
         this.flowSeparated,
@@ -730,12 +854,21 @@ export class FlightPhysics {
         kit.diveCapKts,
       );
 
+      // Efficient 10-15 deg AoA pull-up reduces induced drag penalty; > 18 deg AoA bleeds Ek
+      if (zoomWindowEfficiency > 0) {
+        cd *= 1 - 0.28 * zoomWindowEfficiency * this.ekNormalized;
+      } else if (isOverPullBleed) {
+        const bleedDrag =
+          0.16 * clamp((Math.abs(aoaDeg) - EK_BLEED_AOA_DEG) / 10, 0, 1.4);
+        cd += bleedDrag;
+      }
+
       const liftMag = qBar * WING_AREA_M2 * cl;
       const dragMag = qBar * WING_AREA_M2 * cd;
 
       this.tmpAirDir.copy(this.tmpVAir).divideScalar(airSpeedMps);
 
-      // Drag opposes relative airflow vector strictly
+      // Drag opposes relative airflow strictly
       this.tmpForceNonGrav.addScaledVector(this.tmpAirDir, -dragMag);
 
       // Lift acts perpendicular to airflow in the banked wing symmetry plane: right x airDir
@@ -748,12 +881,20 @@ export class FlightPhysics {
       }
       this.tmpForceNonGrav.addScaledVector(this.tmpLiftDir, liftMag);
 
-      // Lateral sideslip damping force along body span perpendicular to airDir
+      // Ek zoom-climb conversion (10-15 deg AoA + Shift converts stored dive Ek into zoom climb, 0 Stamina)
+      if (zoomWindowEfficiency > 0 && (canBoost || this.velocity.y > 0.5)) {
+        const boostZoomGain = canBoost ? 0.36 : 0.2;
+        const zoomAssistN =
+          weightN * boostZoomGain * this.ekNormalized * zoomWindowEfficiency;
+        this.tmpForceNonGrav.addScaledVector(this.tmpLiftDir, zoomAssistN * 0.65);
+        this.tmpForceNonGrav.addScaledVector(this.forward, zoomAssistN * 0.35);
+      }
+
+      // Lateral sideslip keel damping force perpendicular to airDir
       this.tmpSideDir.crossVectors(this.tmpAirDir, this.tmpLiftDir);
       const sideDirLenSq = this.tmpSideDir.lengthSq();
       if (sideDirLenSq > 1e-6) {
         this.tmpSideDir.divideScalar(Math.sqrt(sideDirLenSq));
-        // tmpSideDir points toward pilot right (-X local); vLocal.x > 0 means moving toward +X (left)
         const sideVel = this.tmpVAir.dot(this.tmpSideDir);
         const sideForce =
           -sideVel *
@@ -766,102 +907,145 @@ export class FlightPhysics {
       }
     }
 
-    // 8b. Organic Wingbeats (FlappingAscent) & Muscular Hover (PostStallHover)
-    if (this.flightState === 'PostStallHover') {
+    // 8c. Organic Wing Flapping (F_WingFlap), Speed Regimes & Flap-to-Hover Sink Arrest
+    // Stamina rule: at 0% Stamina, flap lift drops 50% (staminaLiftMult = 0.50 at stamina == 0)
+    const staminaLiftMult = 0.5 + 0.5 * clamp(this.stamina / 0.3, 0, 1);
+
+    if (isHovering) {
       this.flapPhase = (this.flapPhase + HOVER_FLAP_CYCLE_HZ * dt) % 1;
-      const pulse = 0.88 + 0.24 * Math.sin(this.flapPhase * Math.PI * 2);
-      const staminaFactor =
-        this.stamina >= 0.25 ? 1 : clamp(0.45 + (this.stamina / 0.25) * 0.55, 0, 1);
-      const hoverDensityFactor = clamp(0.4 + 0.6 * rhoRatio, 0.25, 1);
+      const cyclicPulse = 1 + 0.09 * Math.sin(this.flapPhase * Math.PI * 2);
+      const hoverDensityFactor = clamp(0.45 + 0.55 * rhoRatio, 0.3, 1);
 
-      const hoverUpForce =
-        weightN *
-        HOVER_VERTICAL_THRUST_FACTOR *
-        pulse *
-        staminaFactor *
-        hoverDensityFactor;
-
-      // Blend world vertical hover support with slight dorsal vectoring for pad translation
-      this.tmpForceNonGrav.y += hoverUpForce * 0.78;
-      this.tmpForceNonGrav.addScaledVector(this.up, hoverUpForce * 0.22);
-      this.tmpForceNonGrav.addScaledVector(
-        this.forward,
-        -clamp(input.pitch, -1, 1) * weightN * 0.18,
-      );
-
-      // Muscular hover braking damps horizontal drift for precision rooftop pad touchdowns
-      this.tmpForceNonGrav.x += -this.velocity.x * totalMassKg * 1.35;
-      this.tmpForceNonGrav.z += -this.velocity.z * totalMassKg * 1.35;
-      if (this.velocity.y < -3) {
-        this.tmpForceNonGrav.y += (-this.velocity.y - 3) * totalMassKg * 2.2;
+      // Proportional vertical sink arrest: arrests a -9 to -15 m/s stall sink into steady hover in 1.5-2.5 s
+      let desiredUpAccel = GRAVITY_MPS2;
+      if (this.velocity.y < 0) {
+        desiredUpAccel += clamp(-this.velocity.y * 1.38, 0, 7.0);
+      } else if (this.velocity.y > 0.6) {
+        desiredUpAccel -= clamp((this.velocity.y - 0.6) * 1.4, 0, 4.0);
       }
 
-      this.stamina = clamp(
-        this.stamina - STAMINA_DRAIN_HOVER_PER_S * dt,
-        0,
-        1,
+      const hoverUpForce =
+        totalMassKg *
+        desiredUpAccel *
+        cyclicPulse *
+        staminaLiftMult *
+        hoverDensityFactor;
+
+      this.tmpForceNonGrav.y += hoverUpForce * 0.8;
+      this.tmpForceNonGrav.addScaledVector(this.up, hoverUpForce * 0.2);
+      this.tmpForceNonGrav.addScaledVector(
+        this.forward,
+        -clamp(input.pitch, -1, 1) * weightN * 0.18 * staminaLiftMult,
       );
-    } else if (this.flightState === 'FlappingAscent') {
+
+      // Horizontal hover damping for pinpoint rooftop pad touchdowns
+      this.tmpForceNonGrav.x += -this.velocity.x * totalMassKg * 1.45;
+      this.tmpForceNonGrav.z += -this.velocity.z * totalMassKg * 1.45;
+
+      // Payload mass increases hover stamina drain up to +75% at 500 kg
+      const hoverDrain =
+        STAMINA_DRAIN_HOVER_PER_S * (1 + 0.75 * payloadNorm) * dt;
+      this.stamina = clamp(this.stamina - hoverDrain, 0, 1);
+    } else if (isHybridFlapping) {
       this.flapPhase = (this.flapPhase + FLAP_CYCLE_HZ * dt) % 1;
-      // Downstroke emphasis produces organic wingbeat rhythm without harsh camera jerk
       const downstroke = Math.max(0, Math.sin(this.flapPhase * Math.PI * 2));
       const pulse = 0.55 + 0.75 * downstroke;
-      const staminaFactor =
-        this.stamina >= 0.25 ? 1 : clamp(0.35 + (this.stamina / 0.25) * 0.65, 0, 1);
-      const payloadEffort = 1 + 0.45 * (this.payloadKg / MAX_PAYLOAD_KG);
+      const payloadEffort = 1 + 0.45 * payloadNorm;
 
-      // Biological advance ratio tapers forward wingbeat thrust near organic 130 kts cruise
+      // Speed regimes:
+      //   < 45 kts: flaps provide 75-85%+ lift support
+      //   45-90 kts: aerodynamic glide takeover tapers vertical flap lift smoothly
+      //   90-140 kts: tapers remaining flap output to 0 at 140 kts rigid-body lock
+      const glideTakeover = smoothstep(
+        SPEED_REGIME_LOW_KTS,
+        SPEED_REGIME_GLIDE_KTS,
+        iasKts,
+      );
+      const rigidTaper =
+        1 - smoothstep(SPEED_REGIME_GLIDE_KTS, SPEED_REGIME_RIGID_KTS, iasKts);
+      const flapLiftRegime = (1 - 0.62 * glideTakeover) * rigidTaper;
+
       const organicCruiseKts = BOOSTER_KITS[0].cruiseKts;
       const advanceRatio = clamp(tasKts / (organicCruiseKts * 1.12), 0, 1);
-      const advanceFactor = Math.max(0.16, 1 - 0.84 * Math.pow(advanceRatio, 1.6));
-      const flapLiftTaper = 1 - 0.62 * clamp(iasKts / 105, 0, 1);
+      const advanceFactor =
+        Math.max(0.16, 1 - 0.84 * Math.pow(advanceRatio, 1.6)) * rigidTaper;
 
       const forwardFlapThrust =
         FLAP_FORWARD_THRUST_N *
         payloadEffort *
         pulse *
-        staminaFactor *
+        staminaLiftMult *
         rhoRatio *
         advanceFactor;
       const upwardFlapLift =
         FLAP_LIFT_PULSE_N *
         payloadEffort *
-        flapLiftTaper *
+        flapLiftRegime *
         pulse *
-        staminaFactor *
+        staminaLiftMult *
         rhoRatio;
 
       this.tmpForceNonGrav.addScaledVector(this.forward, forwardFlapThrust);
       this.tmpForceNonGrav.addScaledVector(this.up, upwardFlapLift * 0.65);
       this.tmpForceNonGrav.y += upwardFlapLift * 0.35;
 
-      this.stamina = clamp(this.stamina - STAMINA_DRAIN_FLAP_PER_S * dt, 0, 1);
+      const flapDrain =
+        STAMINA_DRAIN_FLAP_PER_S *
+        (1 + 0.45 * payloadNorm) *
+        rigidTaper *
+        dt;
+      this.stamina = clamp(this.stamina - flapDrain, 0, 1);
     } else {
-      // Smoothly return wingbeat phase to neutral glide rest pose (0)
-      if (this.flapPhase > 0) {
+      // Idle micro-pulses (10-30% lift) below 45 kts when airborne & wings extended
+      const allowIdleMicroPulse =
+        !this.grounded &&
+        iasKts < SPEED_REGIME_LOW_KTS &&
+        this.wingSweep < 0.25 &&
+        input.pitch >= -0.35;
+
+      if (allowIdleMicroPulse) {
+        this.flapPhase = (this.flapPhase + IDLE_MICROPULSE_HZ * dt) % 1;
+        const lowSpeedFrac = 1 - iasKts / SPEED_REGIME_LOW_KTS;
+        const microFraction =
+          (0.1 + 0.18 * lowSpeedFrac) *
+          (0.75 + 0.25 * Math.sin(this.flapPhase * Math.PI * 2));
+        const microLiftN = weightN * microFraction * staminaLiftMult * rhoRatio;
+        this.tmpForceNonGrav.addScaledVector(this.up, microLiftN);
+      } else if (this.flapPhase > 0) {
+        // Return wingbeat phase smoothly to neutral glide/rigid rest pose (0)
         if (this.flapPhase > 0.5) {
-          this.flapPhase += 2.5 * dt;
+          this.flapPhase += 2.8 * dt;
           if (this.flapPhase >= 1) this.flapPhase = 0;
         } else {
-          this.flapPhase = Math.max(0, this.flapPhase - 2.5 * dt);
+          this.flapPhase = Math.max(0, this.flapPhase - 2.8 * dt);
         }
       }
-      const regenRate = this.grounded
+
+      // Stamina recharges in Grounded, glides, dives, and > 140 kts rigid-body flight
+      let regenRate = this.grounded
         ? STAMINA_REGEN_GROUND_PER_S
         : STAMINA_REGEN_GLIDE_PER_S;
+      if (isDiving || iasKts > SPEED_REGIME_RIGID_KTS) {
+        regenRate += 0.08;
+      }
       this.stamina = clamp(this.stamina + regenRate * dt, 0, 1);
     }
 
-    // 8c. Saddle Booster Pods — Strict Nose-Vector Lift Rule (+/- 15 deg gimbal trim)
+    // 8d. Forward-Facing Saddle Boosters (F_JetAxial, Shift) — Strict Nose-Vector Lift Rule
     if (this.flightState === 'AfterburnerBoost' && kit.maxThrustN > 0) {
       this.boosterThrottle = moveTowards(
         this.boosterThrottle,
         1,
         BOOSTER_SPOOL_RATE * dt,
       );
+      // Strictly along forward nose vector with +/- 15 deg pitch gimbal stabilization trim;
+      // above 140 kts delivers 100% pure axial boost.
+      const gimbalScale = 1 - 0.65 * rigidBodyBlend;
       const gimbalRad =
-        clamp(input.pitch, -1, 1) * BOOSTER_GIMBAL_MAX_DEG * DEG_TO_RAD;
-      // Local forward is +Z (0, 0, 1); +/- 15 deg pitch gimbal trims strictly in local YZ plane
+        clamp(input.pitch, -1, 1) *
+        BOOSTER_GIMBAL_MAX_DEG *
+        gimbalScale *
+        DEG_TO_RAD;
       this.tmpThrustLocal.set(0, Math.sin(gimbalRad), Math.cos(gimbalRad));
       this.tmpThrustWorld
         .copy(this.tmpThrustLocal)
@@ -873,7 +1057,9 @@ export class FlightPhysics {
 
       this.boosterHeat = clamp(this.boosterHeat + kit.heatRate * dt, 0, 1);
       if (this.boosterHeat >= 1) {
+        // 100% Thruster Heat triggers exact 3s OVERHEAT lockout
         this.boosterOverheated = true;
+        this.overheatLockoutTimerS = BOOSTER_OVERHEAT_LOCKOUT_S;
       }
     } else {
       this.boosterThrottle = moveTowards(
@@ -881,21 +1067,32 @@ export class FlightPhysics {
         0,
         BOOSTER_SPOOL_RATE * 1.4 * dt,
       );
-      const airflowCool =
+      let coolRate =
+        BOOSTER_COOL_BASE_PER_S +
         BOOSTER_COOL_AIRFLOW_PER_S * clamp(iasKts / 210, 0, 1.3);
-      this.boosterHeat = clamp(
-        this.boosterHeat - (BOOSTER_COOL_BASE_PER_S + airflowCool) * dt,
-        0,
-        1,
-      );
-      if (this.boosterOverheated && this.boosterHeat <= BOOSTER_OVERHEAT_RESET) {
+      if (isDiving) {
+        // Tucking wings (F) in a dive rapidly ram-cools thrusters
+        coolRate +=
+          BOOSTER_COOL_DIVE_PER_S *
+          (0.55 + 0.65 * this.wingSweep) *
+          clamp(-this.velocity.y / 20, 0.2, 1.3);
+      }
+      if (this.envSample.inUpdraft) {
+        coolRate += BOOSTER_COOL_UPDRAFT_PER_S;
+      }
+
+      this.boosterHeat = clamp(this.boosterHeat - coolRate * dt, 0, 1);
+      if (
+        this.boosterOverheated &&
+        this.overheatLockoutTimerS <= 0 &&
+        this.boosterHeat <= Math.max(BOOSTER_OVERHEAT_RESET, 0.75)
+      ) {
         this.boosterOverheated = false;
       }
     }
 
     // 9. Linear velocity & position integration
     if (this.grounded) {
-      // Ground roll / pad rest physics
       const horizAx = this.tmpForceNonGrav.x / totalMassKg;
       const horizAz = this.tmpForceNonGrav.z / totalMassKg;
       this.velocity.x += horizAx * dt;
@@ -911,7 +1108,6 @@ export class FlightPhysics {
 
       const netUpwardForce = this.tmpForceNonGrav.y - weightN;
       if (netUpwardForce > 0) {
-        // Liftoff when upward aerodynamic/booster/flap force exceeds weight
         this.grounded = false;
         this.onPadId = null;
         this.velocity.y = (netUpwardForce / totalMassKg) * dt;
@@ -956,7 +1152,6 @@ export class FlightPhysics {
         }
       }
 
-      // Soft arena perimeter pushback near +/- WORLD_SIZE_M / 2
       const halfArena = WORLD_SIZE_M * 0.5;
       const softBorder = halfArena - 120;
       if (Math.abs(this.position.x) > softBorder) {
@@ -972,11 +1167,9 @@ export class FlightPhysics {
         this.position.z = clamp(this.position.z, -halfArena, halfArena);
       }
 
-      // Proper felt G-load along dorsal axis: (F_non_grav . up) / (m * g)
       const instantG = clamp(this.tmpForceNonGrav.dot(this.up) / weightN, -4, 9);
       this.smoothedGLoad += (instantG - this.smoothedGLoad) * Math.min(1, 12 * dt);
 
-      // Re-sample surface at updated XZ for crisp rooftop pad / ground touchdown
       this.sampleEnvironment(env);
       if (
         this.position.y <= this.envSample.surfaceY + 0.05 &&
@@ -990,6 +1183,7 @@ export class FlightPhysics {
         this.flowSeparated = false;
         this.wingSweep = 0;
         this.wingFlare = 0;
+        this.ekNormalized = 0;
       }
     }
 
@@ -1017,11 +1211,12 @@ export class FlightPhysics {
     input: ControlInput,
     iasKts: number,
     dynamicStallKts: number,
+    aoaDeg: number,
+    stallOnsetDeg: number,
     pitchDeg: number,
   ): void {
     if (this.grounded) {
       if (canFlap) {
-        // Launching off rooftop pad via organic wingbeats or vertical hover takeoff
         this.grounded = false;
         this.onPadId = null;
         this.velocity.y = Math.max(this.velocity.y, 3.8);
@@ -1033,7 +1228,6 @@ export class FlightPhysics {
         return;
       }
       if (canBoost) {
-        // Nose-vector booster spool on pad (accelerates along nose; lifts off if pitched up with TWR > 1 or off pad edge)
         this.flightState = 'AfterburnerBoost';
         return;
       }
@@ -1047,8 +1241,9 @@ export class FlightPhysics {
     }
 
     if (canFlap) {
+      // Hold Space flared at low speed to arrest sink into PostStallHover
       const hoverEntry =
-        iasKts < dynamicStallKts * 0.85 &&
+        iasKts < dynamicStallKts + STALL_STAGE1_MARGIN_KTS &&
         (input.flare ||
           pitchDeg > 20 ||
           (this.flightState === 'PostStallHover' && input.pitch >= -0.25));
@@ -1061,10 +1256,13 @@ export class FlightPhysics {
       return;
     }
 
-    const lowSpeedStalled =
+    // Stage 2 Active Stall: (|alpha| > 22 deg && V_ias < V_stall), latched flow separation, or deep sub-stall airspeed
+    const stage2AoAAndSpeed =
+      Math.abs(aoaDeg) > stallOnsetDeg && iasKts < dynamicStallKts;
+    const deepSubStall =
       iasKts <
-      dynamicStallKts * (this.flightState === 'Stalled' ? 0.98 : 0.9);
-    if (this.flowSeparated || lowSpeedStalled) {
+      dynamicStallKts * (this.flightState === 'Stalled' ? 0.98 : 0.88);
+    if (stage2AoAAndSpeed || this.flowSeparated || deepSubStall) {
       this.flightState = 'Stalled';
       return;
     }
@@ -1088,7 +1286,6 @@ export class FlightPhysics {
     const yawCmd = clamp(input.yaw, -1, 1);
 
     if (this.grounded) {
-      // On pad: allow Q/E yaw pivoting and gentle takeoff pitch adjustment while leveling roll
       const targetPitchRate =
         pitchDeg > 35 && pitchCmd > 0
           ? 0
@@ -1117,7 +1314,6 @@ export class FlightPhysics {
         clamp(minPitchRollAuth + 0.64 * speedRatio, minPitchRollAuth, 1.08) *
         highSpeedStiffen;
 
-      // Q/E yaw retains strong muscular tail authority for fine alignment & post-stall reversals
       const isPostStall =
         this.flightState === 'Stalled' || this.flightState === 'PostStallHover';
       const yawAuthority = isPostStall
@@ -1126,7 +1322,6 @@ export class FlightPhysics {
 
       let effectivePitchCmd = pitchCmd;
       if (this.flightMode === 'ARCADE' && pitchCmd > 0 && aoaDeg > STALL_WARN_AOA_DEG) {
-        // ARCADE dampened stall onset: softly limit excessive pull-up near critical AoA
         const limiter = clamp(
           1 - (aoaDeg - STALL_WARN_AOA_DEG) / (STALL_AOA_ARCADE_DEG - STALL_WARN_AOA_DEG),
           0.15,
@@ -1147,20 +1342,17 @@ export class FlightPhysics {
       const bankedTurnRateWorld =
         (GRAVITY_MPS2 * Math.sin(rollRad) * Math.cos(pitchRad)) / speedMps;
 
-      // Project world vertical turn rate into body yaw & pitch rates for natural bank-to-turn
       const bankYawGain = this.flightMode === 'ARCADE' ? 0.96 : 0.72;
       const bankPitchGain = this.flightMode === 'ARCADE' ? 0.92 : 0.52;
       targetYawRate += bankedTurnRateWorld * Math.cos(rollRad) * bankYawGain;
       targetPitchRate += bankedTurnRateWorld * Math.sin(rollRad) * bankPitchGain;
 
-      // Weathercock yaw alignment into sideslip (-sideslipDeg because +beta means v_local.x > 0 / nose right of velocity)
       if (iasKts > 15 && this.flightState !== 'PostStallHover') {
         const weathercockGain =
           WEATHERCOCK_YAW_STABILITY * clamp(iasKts / 110, 0.2, 1.1);
         targetYawRate += -sideslipDeg * DEG_TO_RAD * weathercockGain;
       }
 
-      // Longitudinal AoA static stability & SIM stall nose-drop pitching moment
       if (iasKts > 18 && this.flightState !== 'PostStallHover') {
         const trimAoaDeg = 3.0;
         const aoaErrorRad = (aoaDeg - trimAoaDeg) * DEG_TO_RAD;
@@ -1168,6 +1360,7 @@ export class FlightPhysics {
           -aoaErrorRad * PITCH_STATIC_STABILITY * clamp(iasKts / 120, 0.25, 1);
       }
 
+      // Stage 2 Active Stall: unassisted nose-drop + lateral wing-rock oscillation
       if (this.flightState === 'Stalled') {
         const noseDropStrength =
           this.flightMode === 'ARCADE'
@@ -1176,8 +1369,15 @@ export class FlightPhysics {
         if (pitchDeg > -25) {
           targetPitchRate -= noseDropStrength * clamp((pitchDeg + 30) / 50, 0.2, 1.1);
         }
+
+        const wingRockAmp =
+          this.flightMode === 'ARCADE'
+            ? STALL_WING_ROCK_AMP_ARCADE
+            : STALL_WING_ROCK_AMP_SIM;
+        targetRollRate +=
+          Math.sin(this.simTimeS * STALL_WING_ROCK_FREQ_RAD) * wingRockAmp;
+
         if (this.flightMode === 'SIM' && Math.abs(sideslipDeg) > 2) {
-          // Mild asymmetric wing-drop roll tendency in unassisted SIM stalls
           targetRollRate +=
             Math.sign(sideslipDeg) *
             clamp(Math.abs(sideslipDeg) / 20, 0, 0.45);
@@ -1205,7 +1405,6 @@ export class FlightPhysics {
         }
       }
 
-      // Hover attitude leveling assist so PostStallHover stays controllable
       if (this.flightState === 'PostStallHover') {
         if (Math.abs(rollCmd) < 0.08) {
           targetRollRate += clamp(-rollRad * 2.4, -1.6, 1.6);
@@ -1216,7 +1415,8 @@ export class FlightPhysics {
         }
       }
 
-      const inertiaGain = clamp(0.7 + 0.3 * massInertiaScale, 0.7, 1);
+      // Payload mass increases rotational inertia (slower angular response up to 500 kg)
+      const inertiaGain = clamp(0.55 + 0.45 * massInertiaScale, 0.55, 1);
       this.pitchRate +=
         (targetPitchRate - this.pitchRate) *
         Math.min(1, PITCH_RESPONSE_RATE * inertiaGain * dt);
@@ -1228,11 +1428,7 @@ export class FlightPhysics {
         Math.min(1, YAW_RESPONSE_RATE * inertiaGain * dt);
     }
 
-    // Exact Lie-group exponential map on unit quaternion q (ZERO Euler gimbal lock):
-    // In Three.js mesh coordinates (+Z forward, +Y up, -X right):
-    //   wx = -pitchRate (+pitchRate rotates +Z toward +Y)
-    //   wy = -yawRate   (+yawRate rotates +Z toward -X right)
-    //   wz = +rollRate  (+rollRate rotates +Y toward -X right)
+    // Exact Lie-group exponential map on unit quaternion q (ZERO Euler gimbal lock)
     const wx = -this.pitchRate;
     const wy = -this.yawRate;
     const wz = this.rollRate;
@@ -1275,7 +1471,6 @@ export class FlightPhysics {
       );
       this.lastValidHeadingDeg = headingDeg;
 
-      // Horizon-level right vector: forward x WORLD_UP
       this.tmpHorizonRight
         .crossVectors(this.forward, WORLD_UP)
         .normalize();
@@ -1299,6 +1494,15 @@ export class FlightPhysics {
     return kit.baseStallKts * Math.sqrt(totalMassKg / BASE_MASS_KG);
   }
 
+  private computeSpeedEkRatio(tasKts: number): number {
+    if (tasKts <= EK_MIN_REF_KTS) {
+      return 0;
+    }
+    const minSq = EK_MIN_REF_KTS * EK_MIN_REF_KTS;
+    const maxSq = EK_MAX_REF_KTS * EK_MAX_REF_KTS;
+    return clamp((tasKts * tasKts - minSq) / (maxSq - minSq), 0, 1);
+  }
+
   private sampleEnvironment(env?: PhysicsEnvironment): void {
     const px = this.position.x;
     const py = this.position.y;
@@ -1311,6 +1515,7 @@ export class FlightPhysics {
     let windX = env?.windVelocityMps?.x ?? 0;
     let windY = env?.windVelocityMps?.y ?? 0;
     let windZ = env?.windVelocityMps?.z ?? 0;
+    let inUpdraft = windY > 1.5;
 
     const volumes = env?.volumes ?? this.defaultVolumes;
     for (let i = 0; i < volumes.length; i++) {
@@ -1357,6 +1562,7 @@ export class FlightPhysics {
           ) {
             const radialFalloff = 1 - Math.sqrt(distSq) / Math.max(1, vol.radiusM);
             windY += vol.updraftMps * (0.35 + 0.65 * radialFalloff);
+            inUpdraft = true;
             detectedZone ??= vol.zone;
           }
           break;
@@ -1381,12 +1587,31 @@ export class FlightPhysics {
             windX += vol.windVelocityMps.x + gustX;
             windY += vol.windVelocityMps.y + gustY;
             windZ += vol.windVelocityMps.z + gustZ;
+            if (vol.windVelocityMps.y > 1.5) {
+              inUpdraft = true;
+            }
             detectedZone ??= vol.zone;
           }
           break;
         }
-        case 'checkpointGate':
+        case 'checkpointGate': {
+          const dx = px - vol.center.x;
+          const dy = py - vol.center.y;
+          const dz = pz - vol.center.z;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq <= vol.radiusM * vol.radiusM) {
+            if (this.lastVentedGateId !== vol.id) {
+              this.lastVentedGateId = vol.id;
+              this.ventBoosterHeat(vol.heatVentFraction);
+            }
+          } else if (
+            this.lastVentedGateId === vol.id &&
+            distSq > vol.radiusM * vol.radiusM * 2.25
+          ) {
+            this.lastVentedGateId = null;
+          }
           break;
+        }
       }
     }
 
@@ -1396,10 +1621,10 @@ export class FlightPhysics {
     this.envSample.windX = windX;
     this.envSample.windY = windY;
     this.envSample.windZ = windZ;
+    this.envSample.inUpdraft = inUpdraft;
   }
 
   private inferZoneFromPosition(x: number, z: number): ZoneId {
-    // 4 connected biomes across the 4000 m world; refined when world.ts supplies explicit zoneId
     if (Math.abs(x) < 650 && z < 450 && z > -1100) {
       return 'CITY';
     }
@@ -1428,12 +1653,23 @@ export class FlightPhysics {
     const verticalSpeedFpm = this.velocity.y * MPS_TO_FPM;
     const kineticEnergyJ = 0.5 * totalMassKg * this.velocity.lengthSq();
 
-    const stallWarning =
-      !this.grounded &&
-      this.flightState !== 'PostStallHover' &&
-      (this.flightState === 'Stalled' ||
-        Math.abs(aoaDeg) >= STALL_WARN_AOA_DEG ||
-        iasKts <= dynamicStallKts * 1.08);
+    // Multi-stage stall evaluation:
+    //   Stage 2 Active Stall: flightState === 'Stalled'
+    //   Stage 1 Pre-Stall: |alpha| > 18 deg or V_ias < V_stall + 10 kts
+    if (this.grounded || this.flightState === 'PostStallHover') {
+      this.stallStage = 0;
+    } else if (this.flightState === 'Stalled') {
+      this.stallStage = 2;
+    } else if (
+      Math.abs(aoaDeg) > STALL_STAGE1_AOA_DEG ||
+      iasKts < dynamicStallKts + STALL_STAGE1_MARGIN_KTS
+    ) {
+      this.stallStage = 1;
+    } else {
+      this.stallStage = 0;
+    }
+
+    const stallWarning = this.stallStage >= 1;
 
     const t = this.telemetry;
     t.position.copy(this.position);
