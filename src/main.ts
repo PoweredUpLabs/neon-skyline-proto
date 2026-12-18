@@ -10,6 +10,7 @@ import { FlightAudioEngine } from './audio';
 import { FlightCamera } from './camera';
 import { DragonMesh } from './dragonMesh';
 import { ScaleBusHud } from './hud';
+import { ControlsRemapUi } from './controlsUi';
 import { InputController } from './input';
 import { FlightPhysics } from './physics';
 import { ProceduralWorld } from './world';
@@ -67,19 +68,29 @@ const input = new InputController(webglCanvas);
 const physics = new FlightPhysics(STARTING_PAD);
 const audio = new FlightAudioEngine();
 
-const audioBadge = document.createElement('button');
-audioBadge.type = 'button';
-audioBadge.title = 'Toggle procedural audio [N]';
-audioBadge.style.cssText = [
+const badgeRow = document.createElement('div');
+badgeRow.style.cssText = [
   'position:fixed',
   'right:14px',
   'bottom:12px',
   'z-index:20',
+  'display:flex',
+  'align-items:center',
+  'gap:8px',
+].join(';');
+document.body.appendChild(badgeRow);
+
+const controlsUi = new ControlsRemapUi(input, badgeRow);
+
+const audioBadge = document.createElement('button');
+audioBadge.type = 'button';
+audioBadge.title = 'Toggle procedural audio [N]';
+audioBadge.style.cssText = [
   'padding:4px 9px',
-  'font:600 11px/1.2 monospace',
+  'font:600 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   'letter-spacing:0.06em',
   'color:#7ef9ff',
-  'background:rgba(7,12,24,0.72)',
+  'background:rgba(7,12,24,0.78)',
   'border:1px solid rgba(126,249,255,0.45)',
   'border-radius:3px',
   'cursor:pointer',
@@ -102,7 +113,7 @@ audioBadge.addEventListener('click', (event: MouseEvent) => {
   audio.toggleMute();
   syncAudioBadge();
 });
-document.body.appendChild(audioBadge);
+badgeRow.appendChild(audioBadge);
 
 const unlockAudio = (): void => {
   audio.unlock();
@@ -114,18 +125,6 @@ let zoneOverride: ZoneId | undefined;
 let zoneIndex = 0;
 let latestInput: ControlInput = input.poll(0);
 let telemetry: FlightTelemetry = physics.getTelemetry();
-
-// Payload adjustment hotkeys ([ / ] or - / = step 0-500 kg payload alongside H panel slider) + N audio mute
-window.addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.code === 'BracketLeft' || event.code === 'Minus') {
-    physics.setPayloadKg(physics.getPayloadKg() - 50);
-  } else if (event.code === 'BracketRight' || event.code === 'Equal') {
-    physics.setPayloadKg(physics.getPayloadKg() + 50);
-  } else if (event.code === 'KeyN' && !event.repeat) {
-    audio.toggleMute();
-    syncAudioBadge();
-  }
-});
 
 // --- Dynamic 3D Chase & First-Person Visor Cockpit camera ---
 const flightCamera = new FlightCamera(camera);
@@ -183,6 +182,9 @@ const hud = new ScaleBusHud(hudCtx, {
   onReset: () => {
     resetToPad();
   },
+  onOpenControls: () => {
+    controlsUi.open();
+  },
 });
 
 dragonMesh.update(telemetry, latestInput, physics.getStallStage(), FIXED_DT);
@@ -209,6 +211,14 @@ function step(dt: number): void {
   world.update(dt);
   latestInput = input.poll(dt);
 
+  if (latestInput.toggleAudioMute) {
+    audio.unlock();
+    audio.toggleMute();
+    syncAudioBadge();
+  }
+  if (latestInput.payloadDelta !== 0) {
+    physics.setPayloadKg(physics.getPayloadKg() + latestInput.payloadDelta * 50);
+  }
   if (latestInput.toggleCircuit) {
     world.setCircuitActive(!world.isCircuitActive());
   }

@@ -32,6 +32,7 @@ export interface HudCallbacks {
   onToggleCamera: () => void;
   onReset: () => void;
   onTuningChange?: (tuning: HudTuningMultipliers) => void;
+  onOpenControls?: () => void;
 }
 
 export interface HudRenderContext {
@@ -247,6 +248,16 @@ export class ScaleBusHud {
     utilRow.appendChild(camBtn);
     utilRow.appendChild(resetBtn);
     this.panelEl.appendChild(utilRow);
+
+    const remapBtn = this.makeSmallButton('CONTROLS / REMAP [K]', () => {
+      this.callbacks.onOpenControls?.();
+    });
+    remapBtn.id = 'tuning-remap-btn';
+    remapBtn.style.width = '100%';
+    remapBtn.style.marginTop = '6px';
+    remapBtn.style.borderColor = 'rgba(56, 232, 255, 0.55)';
+    remapBtn.style.color = CYAN;
+    this.panelEl.appendChild(remapBtn);
 
     document.body.appendChild(this.panelEl);
   }

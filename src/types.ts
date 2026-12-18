@@ -39,7 +39,7 @@ export interface ControlInput {
   yaw: number;
   /** Space held: continuous wingbeat / post-stall hover hold. */
   flap: boolean;
-  /** True on the single fixed tick Space/gamepad-A is initially pressed. */
+  /** True on the single fixed tick flap binding (Space / RB / A) is initially pressed. */
   flapJustPressed: boolean;
   /** Shift held: saddle booster afterburner (no-op on Kit 0 Pure Organic). */
   boost: boolean;
@@ -55,6 +55,8 @@ export interface ControlInput {
   selectBoosterKit: BoosterKitId | null;
   reset: boolean;
   toggleTuningPanel: boolean;
+  toggleAudioMute: boolean;
+  payloadDelta: -1 | 0 | 1;
 }
 
 export interface FlightTelemetry {
