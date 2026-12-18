@@ -67,8 +67,6 @@ const physics = new FlightPhysics(STARTING_PAD);
 
 let zoneOverride: ZoneId | undefined;
 let zoneIndex = 0;
-let circuitActive = false;
-let circuitElapsedS = 0;
 let latestInput: ControlInput = input.poll(0);
 let telemetry: FlightTelemetry = physics.getTelemetry();
 
@@ -90,7 +88,11 @@ function warpToZone(targetZone: ZoneId): void {
   zoneIndex = idx >= 0 ? idx : 0;
   zoneOverride = targetZone;
   const warp = world.getZoneWarpTarget(targetZone);
-  physics.warpTo(warp.pos, warp.headingDeg, warp.speedKts, targetZone);
+  if (warp.onPad) {
+    physics.reset(STARTING_PAD);
+  } else {
+    physics.warpTo(warp.pos, warp.headingDeg, warp.speedKts, targetZone);
+  }
   telemetry = physics.getTelemetry();
   dragonMesh.resetTrails();
   hud.resetEnergyTracker();
@@ -100,8 +102,7 @@ function warpToZone(targetZone: ZoneId): void {
 function resetToPad(): void {
   zoneIndex = 0;
   zoneOverride = undefined;
-  circuitActive = false;
-  circuitElapsedS = 0;
+  world.setCircuitActive(false);
   physics.reset(STARTING_PAD);
   telemetry = physics.getTelemetry();
   dragonMesh.resetTrails();
@@ -161,11 +162,7 @@ function step(dt: number): void {
   latestInput = input.poll(dt);
 
   if (latestInput.toggleCircuit) {
-    circuitActive = !circuitActive;
-    circuitElapsedS = 0;
-  }
-  if (circuitActive) {
-    circuitElapsedS += dt;
+    world.setCircuitActive(!world.isCircuitActive());
   }
   if (latestInput.toggleTuningPanel) {
     hud.toggleTuningPanel();
@@ -173,8 +170,7 @@ function step(dt: number): void {
   if (latestInput.reset) {
     zoneIndex = 0;
     zoneOverride = undefined;
-    circuitActive = false;
-    circuitElapsedS = 0;
+    world.setCircuitActive(false);
     dragonMesh.resetTrails();
     hud.resetEnergyTracker();
     pendingCameraSnap = true;
@@ -191,6 +187,9 @@ function step(dt: number): void {
     volumes: world.getVolumes(),
     zoneId: zoneOverride,
   });
+
+  // Update Multi-Biome Canyon Run checkpoint ring progress & timer
+  world.updateCircuit(telemetry.position, dt);
 
   // Safe lateral AABB bounce / clamp (zero clipping, zero NaN)
   const postQuery = world.queryEnvironment(telemetry.position);
@@ -231,6 +230,7 @@ function frame(nowMs: number): void {
     flightCamera.update(telemetry, stallStage, dtRender);
   }
 
+  const circuitState = world.getCircuitState(telemetry.position);
   renderer.render(scene, camera);
   hud.render({
     telemetry,
@@ -239,10 +239,11 @@ function frame(nowMs: number): void {
     stallStage,
     overheatLockoutS: physics.getOverheatLockoutRemainingS(),
     circuit: {
-      active: circuitActive,
-      elapsedS: circuitElapsedS,
-      currentGate: 0,
-      totalGates: 6,
+      active: circuitState.active,
+      elapsedS: circuitState.elapsedS,
+      currentGate: circuitState.currentGate,
+      totalGates: circuitState.totalGates,
+      nextGateDistanceM: circuitState.nextGateDistanceM,
     },
     dt: dtRender,
   });
