@@ -6,6 +6,7 @@ import {
   STARTING_PAD,
   ZONE_ORDER,
 } from './constants';
+import { FlightAudioEngine } from './audio';
 import { FlightCamera } from './camera';
 import { DragonMesh } from './dragonMesh';
 import { ScaleBusHud } from './hud';
@@ -61,21 +62,68 @@ const dragonMesh = new DragonMesh();
 scene.add(dragonMesh.root);
 scene.add(dragonMesh.trailsGroup);
 
-// --- Input controller, 60 Hz FlightPhysics solver & session state ---
+// --- Input controller, 60 Hz FlightPhysics solver, Web Audio synth & session state ---
 const input = new InputController(webglCanvas);
 const physics = new FlightPhysics(STARTING_PAD);
+const audio = new FlightAudioEngine();
+
+const audioBadge = document.createElement('button');
+audioBadge.type = 'button';
+audioBadge.title = 'Toggle procedural audio [N]';
+audioBadge.style.cssText = [
+  'position:fixed',
+  'right:14px',
+  'bottom:12px',
+  'z-index:20',
+  'padding:4px 9px',
+  'font:600 11px/1.2 monospace',
+  'letter-spacing:0.06em',
+  'color:#7ef9ff',
+  'background:rgba(7,12,24,0.72)',
+  'border:1px solid rgba(126,249,255,0.45)',
+  'border-radius:3px',
+  'cursor:pointer',
+  'user-select:none',
+].join(';');
+
+function syncAudioBadge(): void {
+  const muted = audio.isMuted();
+  audioBadge.textContent = muted ? 'AUDIO: MUTED [N]' : 'AUDIO: ON [N]';
+  audioBadge.style.color = muted ? '#ff7b89' : '#7ef9ff';
+  audioBadge.style.borderColor = muted
+    ? 'rgba(255,123,137,0.55)'
+    : 'rgba(126,249,255,0.45)';
+}
+syncAudioBadge();
+
+audioBadge.addEventListener('click', (event: MouseEvent) => {
+  event.stopPropagation();
+  audio.unlock();
+  audio.toggleMute();
+  syncAudioBadge();
+});
+document.body.appendChild(audioBadge);
+
+const unlockAudio = (): void => {
+  audio.unlock();
+};
+window.addEventListener('pointerdown', unlockAudio, { passive: true });
+window.addEventListener('keydown', unlockAudio, { passive: true });
 
 let zoneOverride: ZoneId | undefined;
 let zoneIndex = 0;
 let latestInput: ControlInput = input.poll(0);
 let telemetry: FlightTelemetry = physics.getTelemetry();
 
-// Payload adjustment hotkeys ([ / ] or - / = step 0-500 kg payload alongside H panel slider)
+// Payload adjustment hotkeys ([ / ] or - / = step 0-500 kg payload alongside H panel slider) + N audio mute
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.code === 'BracketLeft' || event.code === 'Minus') {
     physics.setPayloadKg(physics.getPayloadKg() - 50);
   } else if (event.code === 'BracketRight' || event.code === 'Equal') {
     physics.setPayloadKg(physics.getPayloadKg() + 50);
+  } else if (event.code === 'KeyN' && !event.repeat) {
+    audio.toggleMute();
+    syncAudioBadge();
   }
 });
 
@@ -189,7 +237,10 @@ function step(dt: number): void {
   });
 
   // Update Multi-Biome Canyon Run checkpoint ring progress & timer
-  world.updateCircuit(telemetry.position, dt);
+  const circuitStep = world.updateCircuit(telemetry.position, dt);
+  if (circuitStep.gatePassed) {
+    audio.playGateChime(circuitStep.lapCompleted);
+  }
 
   // Safe lateral AABB bounce / clamp (zero clipping, zero NaN)
   const postQuery = world.queryEnvironment(telemetry.position);
@@ -203,6 +254,8 @@ function step(dt: number): void {
     physics.warpTo(push.position, outHeadingDeg, dampedKts, postQuery.zoneId);
     telemetry = physics.getTelemetry();
   }
+
+  audio.update(telemetry, physics.getStallStage(), dt);
 }
 
 // --- Accumulator loop ---
